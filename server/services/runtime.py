@@ -69,12 +69,16 @@ def get_config_from_env() -> dict[str, Any]:
     config["vector_store"] = vector_store
 
     llm_provider = os.environ.get("MEM0_LLM_PROVIDER", "openai")
-    llm_config: dict[str, Any] = {"model": os.environ.get("MEM0_LLM_MODEL", "gpt-5")}
+    default_model = "gpt-5"
+    if llm_provider == "openai-codex":
+        from .codex_llm import DEFAULT_MODEL
+        default_model = DEFAULT_MODEL
+    llm_config: dict[str, Any] = {"model": os.environ.get("MEM0_LLM_MODEL", default_model)}
     temperature = os.environ.get("MEM0_LLM_TEMPERATURE")
     if temperature is not None:
         llm_config["temperature"] = float(temperature)
     openai_base_url=os.environ.get("OPENAI_BASE_URL")
-    if openai_base_url:
+    if openai_base_url and llm_provider != "openai-codex":
         llm_config["openai_base_url"] = openai_base_url
     extra_config_json = os.environ.get("MEM0_LLM_EXTRA_CONFIG")
     if extra_config_json:

@@ -146,7 +146,7 @@ services:
     image: grafana/grafana:11.3.0
     container_name: mem0-grafana
     ports:
-      - "3000:3000"
+      - "${GRAFANA_PORT:-3000}:3000"
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
@@ -261,6 +261,3 @@ volumes:
 networks:
   mem0-network:
     driver: bridge
-    ipam:
-      config:
-        - subnet: 172.20.0.0/16
