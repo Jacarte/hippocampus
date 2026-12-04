@@ -49,7 +49,7 @@ Start with `./start.sh`; rebuild one service with `docker compose up -d --build 
 ## Observability: what emits what
 
 - `query_event` and `memory_hit` JSON lines are emitted **only** by `/search`, `/retrieve`,
-  `/query` (`server/services/query_events.py`). CMS `/admin/*` browsing emits nothing
+  `/query`; `write_event` only by `/memories` add (`server/services/query_events.py`). CMS `/admin/*` browsing emits nothing
   except generic HTTP metrics. So "I used the CMS and Grafana shows nothing" is expected;
   hot-memory panels reflect agent search traffic.
 - Events must be a single stdout line starting with `{"event":`; Alloy drops anything else.
@@ -75,7 +75,7 @@ On the first prompt of a session, if the project has no memory with `capture_kin
 (checked with `/retrieve` and that filter) and was not asked in the last 7 days
 (`~/.pi/agent/hippocampus-bootstrap.json`), the plugin appends a trusted notice asking the parent agent
 to save a 3-5 line overview with `mem0_memory add kind="overview"`. It is stored as `type: stable-fact`,
-`decay_half_life_days: 180`. Read-only subagents never get the notice. Code: `register.ts` (`BOOTSTRAP_INSTRUCTION`),
+`decay_half_life_days: 30`. Read-only subagents never get the notice. Code: `register.ts` (`BOOTSTRAP_INSTRUCTION`),
 `core.ts` (`hasOverview`, `createCapture`).
 
 ## Grafana dashboards (MANDATORY rules)
@@ -106,7 +106,7 @@ Dashboards live in `monitoring/grafana/provisioning/dashboards/*.json`
 7. A new dashboard must be mentioned in `monitoring/README.md` (symptom -> panel -> action).
 
 Existing: `mem0-overview`, `mem0-memory-operations`, `mem0-retrieval-pipeline`,
-`mem0-hot-memories`, `mem0-query-misses`, `mem0-decay`.
+`mem0-hot-memories`, `mem0-query-misses`, `mem0-decay`, `mem0-write-quality`.
 
 ## Gotchas
 

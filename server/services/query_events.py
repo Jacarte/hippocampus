@@ -1,11 +1,14 @@
 """Structured JSON query events written to stdout for log shipping.
 
-Two event kinds are emitted, one compact JSON object per line, on the dedicated
+Three event kinds are emitted, one compact JSON object per line, on the dedicated
 ``mem0.events`` logger (never propagated to the root logger):
 
 * ``query_event`` - one per ``/search``, ``/retrieve`` or ``/query`` request.
   ``/query`` events add ``candidates`` (results before the score threshold).
 * ``memory_hit`` - one per returned memory (at most ``MAX_MEMORY_HITS``).
+* ``write_event`` - one per ``/memories`` add call, including failed and replayed ones.
+  Carries write status, extraction and save counts, saved memories per type label,
+  the policy version and the LLM model. It never carries memory text.
 
 Events carry identifiers, counts and scores only. Memory text is never
 included. Every emit helper swallows its own failures so that observability can
@@ -248,6 +251,67 @@ def emit_memory_hits(
                 )
             except Exception:  # noqa: BLE001
                 continue
+    except Exception:  # noqa: BLE001
+        return
+
+
+def emit_write_event(
+    *,
+    endpoint: str,
+    user_id: str | None,
+    agent_id: str | None,
+    project: str | None,
+    infer: bool,
+    write_status: str,
+    skip_reason: str | None,
+    error_type: str | None,
+    replayed: bool,
+    extraction_failed: bool,
+    extracted_count: int | None,
+    saved_count: int,
+    skipped_duplicate_count: int | None,
+    type_counts: Mapping[str, int],
+    policy_version: str,
+    llm_model: str | None,
+    capture_kind: str | None,
+    latency_ms: float | None,
+) -> None:
+    """Emit one ``write_event`` line. Never raises.
+
+    ``extracted_count`` is ``None`` when no extraction ran (``infer=false``), on
+    replays and on failed adds. ``error_type`` is the exception class name of a
+    failed add and never its message.
+    ``type_counts`` keys are saved-memory labels (``stable-fact`` and so on) and
+    become ``type_<label>`` keys with dashes replaced by underscores.
+    """
+    try:
+        event = {
+            "event": "write_event",
+            "ts": _now_iso(),
+            "request_id": current_request_id(),
+            "endpoint": endpoint,
+            "user_id": user_id or "",
+            "agent_id": agent_id or "",
+            "project": project or "",
+            "infer": bool(infer),
+            "write_status": write_status,
+            "skip_reason": skip_reason,
+            "error_type": error_type,
+            "replayed": bool(replayed),
+            "extraction_failed": bool(extraction_failed),
+            "extracted_count": extracted_count,
+            "saved_count": int(saved_count),
+            "skipped_duplicate_count": skipped_duplicate_count,
+            **{
+                f"type_{label.replace('-', '_')}": int(count)
+                for label, count in type_counts.items()
+            },
+            "policy_version": policy_version,
+            "llm_model": llm_model,
+            "capture_kind": capture_kind,
+            "latency_ms": _round_or_none(latency_ms),
+        }
+        _write(event)
     except Exception:  # noqa: BLE001
         return
 
