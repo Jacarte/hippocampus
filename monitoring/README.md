@@ -24,10 +24,11 @@ Emitter: `server/services/query_events.py` (logger `mem0.events`). One compact J
 
 * `query_event` - one per `/search`, `/retrieve`, `/query`: `ts, request_id, endpoint, query, query_truncated, filters, scopes, limit, user_id, agent_id, run_id, project, hits, lexical, semantic, rerank, degraded, degradation_reasons, latency_ms`. `/query` events carry one extra key, `candidates`: the number of retrieval results *before* the `min_score_memory` threshold (`candidates>0` with `hits=0` means results were filtered by the score threshold). The key is absent on `/search` and `/retrieve`. `project` is the readable id when the client sends one (e.g. `git:github.com/org/repo`), else the hash parsed from `user_id`; it is truncated to 200 chars.
 * `memory_hit` - one per returned memory (max 50 per request): `ts, request_id, endpoint, memory_id, rank, score, user_id, agent_id, project`.
+* `write_event` - one per `/memories` add, fresh or replayed (`endpoint=add`): `ts, request_id, user_id, agent_id, project, infer, write_status` (`saved`, `skipped` or `failed`), `skip_reason`, `error_type`, `replayed`, `extraction_failed`, `extracted_count`, `saved_count`, `skipped_duplicate_count`, `type_decision`, `type_stable_fact`, `type_procedure`, `type_problem_fix`, `type_untyped`, `policy_version`, `llm_model`, `capture_kind`, `latency_ms`. `extracted_count` is `null` with `infer=false`, on failed adds and on replays; `skipped_duplicate_count` is extracted minus saved and `null` in the same cases; `type_*` count the saved memories per stored `type` (`type_untyped` also covers `infer=false` writes without a metadata `type`). `error_type` is the exception class name of a failed add (`null` otherwise, never the message). The same fresh adds are counted in the Prometheus counter `memory_write_outcomes_total{outcome}` (`saved`, `skipped`, `empty_extraction`, `failed`; replays excluded).
 
 Memory text is never logged. Missing ids are `""`; `lexical`, `semantic`, `rerank` are `null` when a stage did not run. `/query` takes `lexical`/`semantic`/`rerank`/`degraded`/`degradation_reasons` from the underlying retrieval response (plus its own `memory_store: ...` reason when retrieval failed).
 
-**Hard failures.** When the backend call of `/search` or `/retrieve` raises, the request still fails as before (same exception, same HTTP error, same `memory_operation_errors_total`), and a best-effort `query_event` is also emitted with `hits=0`, `degraded=true` and `degradation_reasons=[<exception type name>]` (no `memory_hit` lines). These show up in *Zero-hit while degraded*, not in *True misses*. Failures of other operations (add, update, delete, get, history, ...) emit no query event; only the existing Prometheus error panels (Memory Operations dashboard, `memory_operation_errors_total`) cover them.
+**Hard failures.** When the backend call of `/search` or `/retrieve` raises, the request still fails as before (same exception, same HTTP error, same `memory_operation_errors_total`), and a best-effort `query_event` is also emitted with `hits=0`, `degraded=true` and `degradation_reasons=[<exception type name>]` (no `memory_hit` lines). These show up in *Zero-hit while degraded*, not in *True misses*. Failures of other operations (update, delete, get, history, ...) emit no query event; only the existing Prometheus error panels (Memory Operations dashboard, `memory_operation_errors_total`) cover them. A failed add emits a `write_event` with `write_status=failed` and `error_type` instead.
 
 ## Label scheme
 
@@ -36,8 +37,8 @@ Loki labels are low-cardinality only; everything else stays in the log line and 
 | Label | Source | Notes |
 | --- | --- | --- |
 | `service` | static | always `mem0-server` |
-| `event` | JSON `event` | `query_event` or `memory_hit` |
-| `endpoint` | JSON `endpoint` | `search`, `retrieve`, `query` |
+| `event` | JSON `event` | `query_event`, `memory_hit` or `write_event` |
+| `endpoint` | JSON `endpoint` | `search`, `retrieve`, `query`, `add` |
 | `user_id` | JSON `user_id` | omitted when empty |
 | `agent_id` | JSON `agent_id` | omitted when empty |
 | `project` | JSON `project` | omitted when empty |
@@ -59,7 +60,7 @@ Grafana does not depend on Loki: the Prometheus-based dashboards start even if L
 
 The read-only Postgres role for the memory text is created automatically: `docker compose up -d` (and `start.sh`) also runs the one-shot service `grafana-pg-init` (see [Memory text](#memory-text-postgres-read-only)). No manual step is needed.
 
-Dashboards (folder root): **Mem0 - Query Misses** (`mem0-query-misses`) and **Mem0 - Hot Memories** (`mem0-hot-memories`). Every Mem0 dashboard has a "Mem0 dashboards" dropdown to jump between them.
+Dashboards (folder root): **Mem0 - Query Misses** (`mem0-query-misses`), **Mem0 - Hot Memories** (`mem0-hot-memories`) and **Mem0 - Write Quality** (`mem0-write-quality`, the `write_event` path: outcomes, empty extraction, duplicate skips, type mix, failures, writes per project). Every Mem0 dashboard has a "Mem0 dashboards" dropdown to jump between them.
 
 Retention is **14 days** (`limits_config.retention_period: 336h` and `compactor.retention_enabled: true` in `loki/loki-config.yaml`). Compaction removes data roughly 2h after it expires. Loki is not published on a host port; only Grafana and Alloy reach it.
 
@@ -98,7 +99,9 @@ Fallback (manual, same SQL): `./monitoring/postgres/create-grafana-ro.sh` (uses 
 | Few distinct memories ever hit | *Distinct memories hit* vs memory count in CMS | Review never-hit memories for cleanup or rewording. |
 | Recall seems to prefer only recent memories | Decay: *Memories by recency bucket and type*, *Using fallback 30d half-life* | Most memories untyped = they all use the 30-day fallback; check that new captures get a `type`. |
 | One project's memories are fading or growing oddly | Decay: *Age and recency by user and project*, *Recency buckets by project*, *Memories created per day by project* | Filter with the **user** / **project** variables; low `last_7d` and high `decayed` = idle project; a spike in the per-day chart = bulk import or looping agent. Queries run on Postgres (`mem0-pg`), so they show the corpus, not what `/retrieve` returned. |
-
+| Writes are not saved, or many adds come back `skipped` | Write Quality: *Saved share*, *Write outcomes per minute*, *Duplicate-skip ratio* | `skipped` with `skip_reason=no_new_memories` and `extracted_count=0` = the extractor found nothing (check the *Empty-extraction rate*); high *duplicate-skip ratio* = the same facts are captured again. Read `llm_model` on the event if the rate changed after a model switch. |
+| Extraction returns invalid output | Write Quality: *Extraction failures and failed writes* | `extraction_failed=true` = the LLM output did not match the schema; check `llm_model` and the policy version. `write failed` = the add raised; `error_type` names the exception class (`MemoryWriteError` for extraction or persistence failure, `ValueError` for an invalid request, `WritePendingError` or `WriteConflictError` for a capture_id clash, otherwise the backend's exception); see Memory Operations. |
+| New memories have no `type` | Write Quality: *Type mix of new memories*, *Corpus type mix* | `type_untyped` growing = the extractor stopped labelling (policy version or model); the corpus panel shows the overall share. |
 ## LogQL per panel
 
 Grafana replaces `$endpoint`, `$project`, `$agent_id`, `$user_id`. When pasting in Explore, replace each with `.*` (or a concrete value). Write the stream selector once:

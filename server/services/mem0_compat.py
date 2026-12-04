@@ -145,19 +145,65 @@ class MemoryWriteError(RuntimeError):
         self.retryable = retryable
 
 
+UNTYPED_LABEL = "untyped"
+
+
+def _zero_type_counts() -> dict[str, int]:
+    return dict.fromkeys((*sorted(EXTRACTED_MEMORY_TYPES), UNTYPED_LABEL), 0)
+
+
 @dataclass
-class _WriteObservation:
+class WriteObservation:
+    """Facts gathered during one add, read by MemoryService for write_event."""
+
     extraction_failed: bool = False
     failed_embeddings: set[str] = field(default_factory=set)
     failed_inserts: set[str] = field(default_factory=set)
     persistence_started: bool = False
+    # Memories the extraction LLM returned in valid responses.
+    extracted_count: int = 0
+    # Set by MemoryService when a stored capture acknowledgement is replayed.
+    replayed: bool = False
+    # Saved memories per stored type label; records without a valid type are untyped.
+    saved_types: dict[str, int] = field(default_factory=_zero_type_counts)
     # Extracted memory text -> valid extractor label. The pinned SDK copies only
     # ``text`` and ``attributed_to`` into the payload, so the insert proxy adds it.
     extracted_types: dict[str, str] = field(default_factory=dict)
+    # Inserted memory text -> valid ``type`` that the stored payload carries.
+    stored_types: dict[str, str] = field(default_factory=dict)
+
+    def record_stored(self, payloads: list[Any]) -> None:
+        for payload in payloads:
+            if not isinstance(payload, dict):
+                continue
+            text, label = payload.get("data"), payload.get("type")
+            if isinstance(text, str) and isinstance(label, str) and label in EXTRACTED_MEMORY_TYPES:
+                self.stored_types[text] = label
+
+    def record_saved(self, response: Any) -> None:
+        counts = _zero_type_counts()
+        for record in _result_records(response):
+            text = record.get("memory")
+            label = self.stored_types.get(text) if isinstance(text, str) else None
+            counts[label or UNTYPED_LABEL] += 1
+        self.saved_types = counts
+
+
+def _result_records(response: Any) -> list[dict[str, Any]]:
+    """Return the dict records of a raw add response (list, envelope or single record)."""
+    if isinstance(response, list):
+        records = response
+    elif isinstance(response, dict) and isinstance(response.get("results"), list):
+        records = response["results"]
+    elif isinstance(response, dict) and (response.get("id") or response.get("memory_id")):
+        records = [response]
+    else:
+        return []
+    return [record for record in records if isinstance(record, dict)]
 
 
 class _ForwardingProxy:
-    def __init__(self, target: Any, observation: _WriteObservation) -> None:
+    def __init__(self, target: Any, observation: WriteObservation) -> None:
         self._target = target
         self._observation = observation
 
@@ -187,6 +233,7 @@ class _ExtractionProxy(_ForwardingProxy):
                     or not item["text"].strip()
                 ):
                     raise ValueError("Invalid extracted memory text.")
+            self._observation.extracted_count += len(parsed["memory"])
             for item in parsed["memory"]:
                 label = item.get("type")
                 if isinstance(label, str) and label.strip().lower() in EXTRACTED_MEMORY_TYPES:
@@ -242,6 +289,7 @@ class _InsertProxy(_ForwardingProxy):
             raise
         # A successful per-record fallback resolves that record's batch error.
         self._observation.failed_inserts.difference_update(ids)
+        self._observation.record_stored(payloads)
         return result
 
     def _with_extracted_type(self, payload: Any) -> Any:
@@ -272,7 +320,13 @@ def _write_view_type(base: type) -> type:
     return type(f"{base.__name__}WriteView", (_WriteViewMixin, base), {"__slots__": ()})
 
 
-def add_memories(memory_instance: Any, *, messages: list[dict[str, Any]], **params: Any) -> Any:
+def add_memories(
+    memory_instance: Any,
+    *,
+    messages: list[dict[str, Any]],
+    observation: WriteObservation | None = None,
+    **params: Any,
+) -> Any:
     """Call the 2.0.7 add pipeline without acknowledging swallowed failures.
 
     Use a shallow per-call view, never replace clients on the shared Memory
@@ -290,7 +344,8 @@ def add_memories(memory_instance: Any, *, messages: list[dict[str, Any]], **para
             )
         return memory_instance.add(messages=messages, **params)
 
-    observation = _WriteObservation()
+    if observation is None:
+        observation = WriteObservation()
     view = object.__new__(_write_view_type(type(memory_instance)))
     view.__dict__.update(vars(memory_instance))
     view._hippocampus_write_owner = memory_instance

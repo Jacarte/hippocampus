@@ -37,6 +37,14 @@ memory_operation_errors_total: Counter = Counter(
     labelnames=["operation"],
 )
 
+memory_write_outcomes_total: Counter = Counter(
+    "memory_write_outcomes_total",
+    "Fresh /memories add outcomes (replays excluded). Outcomes: saved, skipped "
+    "(duplicates or no memories), empty_extraction (infer=true and the LLM returned "
+    "no memories), failed.",
+    labelnames=["outcome"],
+)
+
 # ---------------------------------------------------------------------------
 # Retrieval pipeline metrics
 # ---------------------------------------------------------------------------

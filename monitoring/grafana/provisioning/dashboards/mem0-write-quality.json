@@ -1,0 +1,982 @@
+{
+  "id": null,
+  "uid": "mem0-write-quality",
+  "title": "Mem0 — Write Quality",
+  "tags": [
+    "mem0",
+    "writes",
+    "quality",
+    "loki"
+  ],
+  "timezone": "browser",
+  "editable": true,
+  "graphTooltip": 0,
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "1m",
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "timepicker": {},
+  "annotations": {
+    "list": []
+  },
+  "links": [
+    {
+      "type": "dashboards",
+      "title": "Mem0 dashboards",
+      "tags": [
+        "mem0"
+      ],
+      "asDropdown": true,
+      "includeVars": false,
+      "keepTime": true,
+      "icon": "external link",
+      "targetBlank": false,
+      "tooltip": "",
+      "url": ""
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "project",
+        "label": "project",
+        "description": "Project hash (suffix of user_id)",
+        "type": "query",
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "query": {
+          "label": "project",
+          "refId": "LokiVariableQueryEditor-VariableQuery",
+          "stream": "{service=\"mem0-server\"}",
+          "type": 1
+        },
+        "definition": "project",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "options": [],
+        "regex": "",
+        "hide": 0
+      },
+      {
+        "name": "agent_id",
+        "label": "agent_id",
+        "description": "Agent that issued the write (empty for the pi client)",
+        "type": "query",
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "query": {
+          "label": "agent_id",
+          "refId": "LokiVariableQueryEditor-VariableQuery",
+          "stream": "{service=\"mem0-server\"}",
+          "type": 1
+        },
+        "definition": "agent_id",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "options": [],
+        "regex": "",
+        "hide": 0
+      },
+      {
+        "name": "user_id",
+        "label": "user_id",
+        "description": "Scoped user id",
+        "type": "query",
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "query": {
+          "label": "user_id",
+          "refId": "LokiVariableQueryEditor-VariableQuery",
+          "stream": "{service=\"mem0-server\"}",
+          "type": 1
+        },
+        "definition": "user_id",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "options": [],
+        "regex": "",
+        "hide": 0
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "How to read this dashboard",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "type": "text",
+      "title": "How to read this dashboard",
+      "gridPos": {
+        "h": 12,
+        "w": 24,
+        "x": 0,
+        "y": 1
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "**What this dashboard answers:** what happens to each `/memories` add call: was it saved, skipped as a duplicate or as an empty extraction, or did it fail, and which memory types were written.\n\n* Every `/memories` add (fresh or replayed) writes one `write_event` JSON line to the `mem0-server` stdout; Alloy ships it to Loki. The outcome counter `memory_write_outcomes_total` (Prometheus) counts the same fresh adds, without replays.\n* **Saved** = at least one memory was stored. **Skipped** = nothing stored: duplicates of existing memories, or an empty extraction. **Failed** = the write raised.\n* **Empty extraction** = `infer=true` and the extraction LLM returned no memories. Often healthy (most chats hold nothing durable), but a jump after a policy or model change is a regression.\n* **Duplicate skip** = memories the LLM extracted that were not stored because an equal memory already existed (extracted minus saved). A high ratio means the same knowledge keeps being re-captured.\n* **Type mix** = the stored `type` of each newly saved memory (the extractor's label, or a `type` the client sent in metadata). `untyped` = no valid stored type (older policy, `infer=false` without a metadata `type`, or an unrecognised label).\n* Use **project / agent_id / user_id** (multi-select, default *All*) to narrow the Loki panels. The Prometheus outcome panel and the corpus panel at the bottom are not filtered by these variables.\n* Write events carry counts, labels and the policy version only. Memory text is never logged, so this dashboard cannot show what was written, only how many and of which type.\n* The time range picker applies to every panel. Events are kept 14 days in Loki; the corpus type mix is the current state of Postgres."
+      }
+    },
+    {
+      "id": 3,
+      "type": "row",
+      "title": "Summary",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 13
+      },
+      "panels": []
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Write events",
+      "description": "Number of `/memories` add calls in the range, including replayed ones (a replay is a retried add that the server answered from its stored acknowledgement).\n\n**Read:** total add calls.\n\n**Look for:** zero means no writes reached the server (client not capturing, or Alloy not shipping).\n\n**Example:** 0 after an agent session that should have saved overviews = capture path broken.",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 14
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "sum(count_over_time({service=\"mem0-server\",event=\"write_event\",project=~\"$project\",agent_id=~\"$agent_id\",user_id=~\"$user_id\"} [$__range])) or vector(0)",
+          "queryType": "range",
+          "editorMode": "code"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Saved share",
+      "description": "Share of fresh (non-replayed) adds that stored at least one memory.\n\n**Read:** saved adds / fresh adds.\n\n**Look for:** a low share is normal for chatty capture (most adds are duplicates). A sudden drop to near 0% with non-zero writes means everything is being skipped.\n\n**Example:** 12 saved out of 40 fresh adds = 30%.",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 14
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "(sum(count_over_time({service=\"mem0-server\",event=\"write_event\",project=~\"$project\",agent_id=~\"$agent_id\",user_id=~\"$user_id\"} | json ws=\"write_status\" | ws=\"saved\" | json rp=\"replayed\" | rp=\"false\" [$__range])) or vector(0)) / (sum(count_over_time({service=\"mem0-server\",event=\"write_event\",project=~\"$project\",agent_id=~\"$agent_id\",user_id=~\"$user_id\"} | json rp=\"replayed\" | rp=\"false\" [$__range])) > 0)",
+          "queryType": "range",
+          "editorMode": "code"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Empty-extraction rate",
+      "description": "Share of fresh `infer=true` adds where the extraction LLM returned no memories at all. Failed adds are left out of both numbers; the Extraction failures panel shows them.\n\n**Read:** empty-extraction adds / fresh `infer=true` adds that did not fail.\n\n**Look for:** above ~70% sustained, or a step change after a policy or model change, means extraction is too strict or the model is failing.\n\n**Example:** 9 empty out of 10 infer adds = 90%: check the extraction failures panel and the llm_model field.",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 14
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "(sum(count_over_time({service=\"mem0-server\",event=\"write_event\",project=~\"$project\",agent_id=~\"$agent_id\",user_id=~\"$user_id\"} | json inf=\"infer\", ws=\"write_status\", ex=\"extracted_count\" | inf=\"true\" | ws=\"skipped\" | ex=\"0\" | json rp=\"replayed\" | rp=\"false\" [$__range])) or vector(0)) / (sum(count_over_time({service=\"mem0-server\",event=\"write_event\",project=~\"$project\",agent_id=~\"$agent_id\",user_id=~\"$user_id\"} | json inf=\"infer\", ws=\"write_status\" | inf=\"true\" | ws!=\"failed\" | json rp=\"replayed\" | rp=\"false\" [$__range])) > 0)",
+          "queryType": "range",
+          "editorMode": "code"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "Duplicate-skip ratio",
+      "description": "Memories the extractor produced that were not stored because an equal memory already existed, divided by all memories the extractor produced (fresh `infer=true` adds that did not fail).\n\n**Read:** skipped duplicates / extracted memories.\n\n**Look for:** high values (above ~50%) mean the same facts are captured again and again. Check the capture client and the decay of older memories.\n\n**Example:** 30 extracted, 24 duplicates = 80%: the agent re-states known facts.",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 14
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "(sum(sum_over_time({service=\"mem0-server\",event=\"write_event\",project=~\"$project\",agent_id=~\"$agent_id\",user_id=~\"$user_id\"} | json inf=\"infer\", ws=\"write_status\" | inf=\"true\" | ws!=\"failed\" | json sk=\"skipped_duplicate_count\" | json rp=\"replayed\" | rp=\"false\" | __error__=\"\" | unwrap sk [$__range])) or vector(0)) / (sum(sum_over_time({service=\"mem0-server\",event=\"write_event\",project=~\"$project\",agent_id=~\"$agent_id\",user_id=~\"$user_id\"} | json inf=\"infer\", ws=\"write_status\" | inf=\"true\" | ws!=\"failed\" | json ex=\"extracted_count\" | json rp=\"replayed\" | rp=\"false\" | __error__=\"\" | unwrap ex [$__range])) > 0)",
+          "queryType": "range",
+          "editorMode": "code"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "row",
+      "title": "Outcomes",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 18
+      },
+      "panels": []
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Write outcomes per minute (Prometheus)",
+      "description": "Fresh add outcomes per minute from `memory_write_outcomes_total`: saved, skipped (duplicates or nothing extracted), empty_extraction (infer=true, LLM returned nothing), failed. Replays are not counted. Not filtered by project; counters reset when mem0-server restarts (rate() handles that).\n\n**Read:** one line per outcome, writes per minute.\n\n**Look for:** failed above 0 for a sustained period = backend or embedder errors (check Memory Operations). A rising empty_extraction line with flat saved = extraction stopped finding knowledge.\n\n**Example:** failed at 0.3/min for 30 minutes = a recurring backend error worth a log check.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 22
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "Prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "wpm",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0,
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 20,
+            "drawStyle": "line",
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          },
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "Prometheus"
+          },
+          "expr": "sum by (outcome) (rate(memory_write_outcomes_total[$__rate_interval])) * 60",
+          "legendFormat": "{{outcome}}"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Empty-extraction rate over time",
+      "description": "Share of fresh `infer=true` adds per interval where the extraction LLM returned no memories (failed adds are left out).\n\n**Read:** empty-extraction adds / fresh infer adds, per interval.\n\n**Look for:** a sustained rise above ~70%, or a step on the day of a policy or model change.\n\n**Example:** 0% for days, then 95% from one deploy onward = the new policy or model rejects everything.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 22
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0,
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 20,
+            "drawStyle": "line",
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          },
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "(sum(count_over_time({service=\"mem0-server\",event=\"write_event\",project=~\"$project\",agent_id=~\"$agent_id\",user_id=~\"$user_id\"} | json inf=\"infer\", ws=\"write_status\", ex=\"extracted_count\" | inf=\"true\" | ws=\"skipped\" | ex=\"0\" | json rp=\"replayed\" | rp=\"false\" [$__interval])) or vector(0)) / (sum(count_over_time({service=\"mem0-server\",event=\"write_event\",project=~\"$project\",agent_id=~\"$agent_id\",user_id=~\"$user_id\"} | json inf=\"infer\", ws=\"write_status\" | inf=\"true\" | ws!=\"failed\" | json rp=\"replayed\" | rp=\"false\" [$__interval])) > 0)",
+          "queryType": "range",
+          "editorMode": "code",
+          "legendFormat": "empty extraction"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "row",
+      "title": "Extraction and save counts",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 30
+      },
+      "panels": []
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Duplicate-skip ratio over time",
+      "description": "Skipped duplicates divided by extracted memories per interval, fresh `infer=true` adds that did not fail (same definition as the summary stat).\n\n**Read:** duplicates / extracted, per interval.\n\n**Look for:** a persistently high line (above ~50%) = repeated capture. A drop right after a clean-up or a decay change = expected.\n\n**Example:** 0.8 for a whole week while extraction volume is flat = the same facts are re-captured daily.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 31
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0,
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 20,
+            "drawStyle": "line",
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          },
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "(sum(sum_over_time({service=\"mem0-server\",event=\"write_event\",project=~\"$project\",agent_id=~\"$agent_id\",user_id=~\"$user_id\"} | json inf=\"infer\", ws=\"write_status\" | inf=\"true\" | ws!=\"failed\" | json sk=\"skipped_duplicate_count\" | json rp=\"replayed\" | rp=\"false\" | __error__=\"\" | unwrap sk [$__interval])) or vector(0)) / (sum(sum_over_time({service=\"mem0-server\",event=\"write_event\",project=~\"$project\",agent_id=~\"$agent_id\",user_id=~\"$user_id\"} | json inf=\"infer\", ws=\"write_status\" | inf=\"true\" | ws!=\"failed\" | json ex=\"extracted_count\" | json rp=\"replayed\" | rp=\"false\" | __error__=\"\" | unwrap ex [$__interval])) > 0)",
+          "queryType": "range",
+          "editorMode": "code",
+          "legendFormat": "duplicate ratio"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Extracted vs saved",
+      "description": "Memories the extractor returned (extracted) against memories actually stored (saved), summed per interval, fresh `infer=true` adds that did not fail.\n\n**Read:** two lines; the gap is what was skipped as duplicates or not stored.\n\n**Look for:** saved close to extracted = little duplication. Extracted rising while saved stays flat = the extractor repeats known facts.\n\n**Example:** extracted 40, saved 8 in one hour: 32 memories were already known.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 31
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0,
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 20,
+            "drawStyle": "line",
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          },
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "sum(sum_over_time({service=\"mem0-server\",event=\"write_event\",project=~\"$project\",agent_id=~\"$agent_id\",user_id=~\"$user_id\"} | json inf=\"infer\", ws=\"write_status\" | inf=\"true\" | ws!=\"failed\" | json ex=\"extracted_count\" | json rp=\"replayed\" | rp=\"false\" | __error__=\"\" | unwrap ex [$__interval]))",
+          "queryType": "range",
+          "editorMode": "code",
+          "legendFormat": "extracted"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "sum(sum_over_time({service=\"mem0-server\",event=\"write_event\",project=~\"$project\",agent_id=~\"$agent_id\",user_id=~\"$user_id\"} | json inf=\"infer\", ws=\"write_status\" | inf=\"true\" | ws!=\"failed\" | json sv=\"saved_count\" | json rp=\"replayed\" | rp=\"false\" | __error__=\"\" | unwrap sv [$__interval]))",
+          "queryType": "range",
+          "editorMode": "code",
+          "legendFormat": "saved"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "row",
+      "title": "Types and failures",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 39
+      },
+      "panels": []
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Type mix of new memories",
+      "description": "Memories saved per stored `type` (fresh adds only). `untyped` = saved without a valid stored `type` (older policy version, infer=false without a metadata type, or an unrecognised label).\n\n**Read:** stacked saved memories per interval by type.\n\n**Look for:** untyped growing after a policy change = the extractor stopped labelling. Procedure and problem-fix are normally the rarest.\n\n**Example:** untyped 100% for a day after deploy = the label instruction is not reaching the model.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 40
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0,
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 80,
+            "drawStyle": "bars",
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          },
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "sum(sum_over_time({service=\"mem0-server\",event=\"write_event\",project=~\"$project\",agent_id=~\"$agent_id\",user_id=~\"$user_id\"} | json v=\"type_decision\" | json rp=\"replayed\" | rp=\"false\" | unwrap v [$__interval]))",
+          "queryType": "range",
+          "editorMode": "code",
+          "legendFormat": "decision"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "sum(sum_over_time({service=\"mem0-server\",event=\"write_event\",project=~\"$project\",agent_id=~\"$agent_id\",user_id=~\"$user_id\"} | json v=\"type_stable_fact\" | json rp=\"replayed\" | rp=\"false\" | unwrap v [$__interval]))",
+          "queryType": "range",
+          "editorMode": "code",
+          "legendFormat": "stable-fact"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "sum(sum_over_time({service=\"mem0-server\",event=\"write_event\",project=~\"$project\",agent_id=~\"$agent_id\",user_id=~\"$user_id\"} | json v=\"type_procedure\" | json rp=\"replayed\" | rp=\"false\" | unwrap v [$__interval]))",
+          "queryType": "range",
+          "editorMode": "code",
+          "legendFormat": "procedure"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "sum(sum_over_time({service=\"mem0-server\",event=\"write_event\",project=~\"$project\",agent_id=~\"$agent_id\",user_id=~\"$user_id\"} | json v=\"type_problem_fix\" | json rp=\"replayed\" | rp=\"false\" | unwrap v [$__interval]))",
+          "queryType": "range",
+          "editorMode": "code",
+          "legendFormat": "problem-fix"
+        },
+        {
+          "refId": "E",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "sum(sum_over_time({service=\"mem0-server\",event=\"write_event\",project=~\"$project\",agent_id=~\"$agent_id\",user_id=~\"$user_id\"} | json v=\"type_untyped\" | json rp=\"replayed\" | rp=\"false\" | unwrap v [$__interval]))",
+          "queryType": "range",
+          "editorMode": "code",
+          "legendFormat": "untyped"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "Extraction failures and failed writes",
+      "description": "Fresh adds where the extraction LLM output was invalid (extraction_failed) and adds whose write raised (write_status=failed; error_type on the event names the exception class).\n\n**Read:** event counts per interval for each kind of failure.\n\n**Look for:** any sustained non-zero line. Extraction failures without failed writes = bad LLM output (check llm_model). Failed writes = backend or embedder errors.\n\n**Example:** 15 extraction failures in one hour on model X = switch or check that model.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 40
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0,
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 80,
+            "drawStyle": "bars",
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          },
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "sum(count_over_time({service=\"mem0-server\",event=\"write_event\",project=~\"$project\",agent_id=~\"$agent_id\",user_id=~\"$user_id\"} | json ef=\"extraction_failed\" | ef=\"true\" | json rp=\"replayed\" | rp=\"false\" [$__interval]))",
+          "queryType": "range",
+          "editorMode": "code",
+          "legendFormat": "extraction failed"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "sum(count_over_time({service=\"mem0-server\",event=\"write_event\",project=~\"$project\",agent_id=~\"$agent_id\",user_id=~\"$user_id\"} | json ws=\"write_status\" | ws=\"failed\" | json rp=\"replayed\" | rp=\"false\" [$__interval]))",
+          "queryType": "range",
+          "editorMode": "code",
+          "legendFormat": "write failed"
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "type": "row",
+      "title": "Projects and corpus",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 48
+      },
+      "panels": []
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "Writes per project",
+      "description": "Write events per project per interval (all adds, replays included). `project` is the 24-char hash parsed from user_id; it is shown as a hash, not a name (name lookup is in the Decay dashboard).\n\n**Read:** stacked bars, one colour per project hash.\n\n**Look for:** one project dominating the bars, or a project that stops writing while its sessions continue.\n\n**Example:** project hash 291b33… writes 0 for a week while the agent is in use = capture is not running in that project.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 49
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0,
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 80,
+            "drawStyle": "bars",
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          },
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "sum by (project) (count_over_time({service=\"mem0-server\",event=\"write_event\",project=~\"$project\",agent_id=~\"$agent_id\",user_id=~\"$user_id\"} [$__interval]))",
+          "queryType": "range",
+          "editorMode": "code",
+          "legendFormat": "{{project}}"
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "type": "bargauge",
+      "title": "Corpus type mix (all stored memories)",
+      "description": "Current number of stored memories per type label in Postgres, all projects and users. Shows the state of the corpus, not the write activity; it is not filtered by the variables above.\n\n**Read:** bar length = memories with that `type` (untyped = no type label, older memories included).\n\n**Look for:** the untyped bar shrinking over time as new typed memories arrive. A large untyped share on a fresh corpus means the labelling is not working.\n\n**Example:** untyped 2,739 out of 2,850 = 96%, the state before the 2026-11-20 policy change.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 49
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "mem0-pg"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": true
+        },
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "mem0-pg"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT COALESCE(payload->>'type', 'untyped') AS type, COUNT(*) AS memories\nFROM public.mem0_memories\nGROUP BY 1\nORDER BY 2 DESC"
+        }
+      ]
+    }
+  ]
+}

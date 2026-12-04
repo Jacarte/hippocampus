@@ -13,11 +13,13 @@ from api_models import MemoryCreate, RetrieveRequest, SearchRequest
 
 from . import query_events
 from .anchor_service import AnchorService
-from .mem0_compat import MemoryWriteError, add_memories
+from .memory_policy import MEMORY_POLICY_VERSION
+from .mem0_compat import MemoryWriteError, WriteObservation, add_memories
 from .metrics import (
     memory_operation_errors_total,
     memory_operations_total,
     memory_retrieve_hits,
+    memory_write_outcomes_total,
     memory_retrieve_total,
 )
 from .retrieval_service import RetrievalService
@@ -27,6 +29,18 @@ from .write_receipts import WriteReceiptStore
 
 
 logger = logging.getLogger(__name__)
+
+
+def _llm_model(runtime_config: dict[str, Any] | None) -> str | None:
+    llm = (runtime_config or {}).get("llm")
+    config = llm.get("config") if isinstance(llm, dict) else None
+    model = config.get("model") if isinstance(config, dict) else None
+    return model[:200] if isinstance(model, str) else None
+
+
+def _capture_kind(metadata: dict[str, Any] | None) -> str | None:
+    value = metadata.get("capture_kind") if isinstance(metadata, dict) else None
+    return value[:200] if isinstance(value, str) else None
 
 
 class MemoryService:
@@ -80,6 +94,84 @@ class MemoryService:
     def add(
         self, memory_instance: Any, payload: MemoryCreate,
         *, runtime_config: dict[str, Any] | None = None,
+    ) -> Any:
+        started = time.perf_counter()
+        observation = WriteObservation()
+        try:
+            response = self._add(
+                memory_instance, payload,
+                runtime_config=runtime_config, observation=observation,
+            )
+        except Exception as exc:
+            self._record_write(
+                payload, observation, started, runtime_config, response=None,
+                error_type=type(exc).__name__,
+            )
+            raise
+        self._record_write(
+            payload, observation, started, runtime_config, response=response,
+        )
+        return response
+
+    def _record_write(
+        self,
+        payload: MemoryCreate,
+        observation: WriteObservation,
+        started: float,
+        runtime_config: dict[str, Any] | None,
+        *,
+        response: dict[str, Any] | None,
+        error_type: str | None = None,
+    ) -> None:
+        """Count the outcome and emit write_event. Never raises."""
+        try:
+            failed = response is None
+            replayed = observation.replayed
+            write_status = "failed" if failed else response["write_status"]
+            saved_count = 0 if failed else len(response.get("results", []))
+            # No extraction count when none ran (infer=false), on failure and on replay.
+            extracted = (
+                observation.extracted_count
+                if payload.infer and not failed and not replayed
+                else None
+            )
+            skipped = None if extracted is None else max(extracted - saved_count, 0)
+            if failed:
+                outcome = "failed"
+            elif write_status == "saved":
+                outcome = "saved"
+            elif payload.infer and extracted == 0:
+                outcome = "empty_extraction"
+            else:
+                outcome = "skipped"
+            if not replayed:
+                memory_write_outcomes_total.labels(outcome=outcome).inc()
+            query_events.emit_write_event(
+                endpoint="add",
+                user_id=payload.user_id,
+                agent_id=payload.agent_id,
+                project=query_events.derive_project(payload.user_id),
+                infer=payload.infer,
+                write_status=write_status,
+                skip_reason=None if failed else response.get("skip_reason"),
+                error_type=error_type,
+                replayed=replayed,
+                extraction_failed=observation.extraction_failed,
+                extracted_count=extracted,
+                saved_count=saved_count,
+                skipped_duplicate_count=skipped,
+                type_counts=observation.saved_types,
+                policy_version=MEMORY_POLICY_VERSION,
+                llm_model=_llm_model(runtime_config),
+                capture_kind=_capture_kind(payload.metadata),
+                latency_ms=(time.perf_counter() - started) * 1000,
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("write_event emission failed", exc_info=True)
+
+    def _add(
+        self, memory_instance: Any, payload: MemoryCreate,
+        *, runtime_config: dict[str, Any] | None, observation: WriteObservation,
     ) -> Any:
         with self._track_op(
             "add",
@@ -137,13 +229,16 @@ class MemoryService:
                     payload=payload.model_dump(mode="json"),
                 )
                 if claim.replayed:
+                    observation.replayed = True
                     return {**claim.response, "capture_id": payload.capture_id}
             try:
                 response = add_memories(
                     memory_instance,
                     messages=[message.model_dump() for message in payload.messages],
+                    observation=observation,
                     **cleaned_params,
                 )
+                observation.record_saved(response)
                 response = self._write_result(
                     self._anchor_service.normalize_payload(response), payload.capture_id,
                 )
