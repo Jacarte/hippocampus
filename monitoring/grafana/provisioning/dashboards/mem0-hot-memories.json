@@ -531,7 +531,7 @@
             "match": "any",
             "filters": [
               {
-                "fieldName": "Value #A",
+                "fieldName": "Value",
                 "config": {
                   "id": "isNotNull",
                   "options": {}
@@ -549,10 +549,10 @@
             "indexByName": {
               "memory_id": 0,
               "memory": 1,
-              "Value #A": 2
+              "Value": 2
             },
             "renameByName": {
-              "Value #A": "Hits"
+              "Value": "Hits"
             }
           }
         },

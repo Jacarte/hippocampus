@@ -278,12 +278,12 @@
       },
       "targets": [
         {
-          "expr": "rate(memory_operation_errors_total[$__rate_interval]) / rate(memory_operations_total[$__rate_interval])",
-          "legendFormat": "error fraction",
+          "expr": "sum by (operation) (rate(memory_operation_errors_total[$__rate_interval])) / sum by (operation) (rate(memory_operations_total[$__rate_interval]))",
+          "legendFormat": "{{operation}} error fraction",
           "refId": "A"
         }
       ],
-      "description": "Failures divided by calls. Sustained values above ~0.01 deserve a look at the server logs for that operation.\n\n**Read:** failures divided by calls per operation.\n\n**Look for:** sustained values above ~0.01.\n\n**Example:** 0.5 on `update` = half of the edits fail."
+      "description": "Failures divided by calls. Sustained values above ~0.01 deserve a look at the server logs for that operation.\n\n**Read:** failures divided by calls per operation, aggregated across users/agents. Missing error series stay absent; zero calls do not become 0%.\n\n**Look for:** sustained values above ~0.01.\n\n**Example:** 0.5 on `update` = half of the edits fail."
     },
     {
       "id": 7,
