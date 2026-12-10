@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from prometheus_client import REGISTRY
 from pytest import CaptureFixture, MonkeyPatch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -35,13 +36,13 @@ _QUERY_EVENT_KEYS = {
     "event", "ts", "request_id", "endpoint", "query", "query_truncated",
     "filters", "scopes", "limit", "user_id", "agent_id", "run_id", "project",
     "hits", "lexical", "semantic", "rerank", "degraded", "degradation_reasons",
-    "latency_ms",
+    "latency_ms", "purpose",
 }
 # ``/query`` alone also reports the pre-threshold result count.
 _QUERY_ENDPOINT_EVENT_KEYS = _QUERY_EVENT_KEYS | {"candidates"}
 _MEMORY_HIT_KEYS = {
     "event", "ts", "request_id", "endpoint", "memory_id", "rank", "score",
-    "user_id", "agent_id", "project",
+    "user_id", "agent_id", "project", "purpose",
 }
 
 _SECRET_TEXT = "ultra-secret-memory-body"
@@ -248,6 +249,25 @@ def test_emit_helpers_never_raise_even_if_writing_fails(
     query_events.emit_memory_hits(
         endpoint="query", hits=[("a", 0.1)], user_id=None, agent_id=None, project=None
     )
+
+
+def test_emit_query_event_purpose_is_pinned_or_null(capsys: CaptureFixture[str]) -> None:
+    for purpose, expected in (("pinned", "pinned"), (None, None), ("other", None)):
+        query_events.emit_query_event(
+            endpoint="retrieve", query="q", user_id="u", agent_id=None, run_id=None,
+            project=None, hits=0, purpose=purpose,
+        )
+        query_events.emit_memory_hits(
+            endpoint="retrieve", hits=[("m1", 0.5)], user_id="u", agent_id=None,
+            project=None, purpose=purpose,
+        )
+    events = _events(capsys)
+    assert [event["purpose"] for event in _by_kind(events, "query_event")] == [
+        "pinned", None, None,
+    ]
+    assert [event["purpose"] for event in _by_kind(events, "memory_hit")] == [
+        "pinned", None, None,
+    ]
 
 
 def test_emit_memory_hits_caps_at_fifty_and_ranks_from_one(
@@ -492,6 +512,107 @@ def test_retrieve_explicit_project_wins(make_client, capsys) -> None:
     )
     assert response.status_code == 200
     assert {e["project"] for e in _events(capsys)} == {"abc123"}
+
+
+def _sample(name: str, **labels: str) -> float:
+    return REGISTRY.get_sample_value(name, labels) or 0.0
+
+
+def test_retrieve_pinned_purpose_labels_events_and_returns_pins_for_generic_query(
+    monkeypatch: MonkeyPatch, capsys
+) -> None:
+    records = _records()
+    records["mem-1"]["metadata"] = {**records["mem-1"]["metadata"], "pinned": True}
+    search_calls: list[dict[str, Any]] = []
+    client = _build_client(
+        monkeypatch, records=records, search_calls=search_calls
+    )
+    capsys.readouterr()
+    retrieve_before = _sample("memory_retrieve_total", user_id=_PROJECT_USER, agent_id="")
+    hits_before = _sample("memory_retrieve_hits", user_id=_PROJECT_USER, agent_id="")
+    stages_before = _sample("retrieval_duration_seconds_count", stage="total")
+    ops_before = _sample(
+        "memory_operations_total",
+        operation="retrieve",
+        user_id=_PROJECT_USER,
+        agent_id="",
+    )
+
+    response = client.post(
+        "/retrieve",
+        json={
+            "query": "pinned rules for this project",
+            "scopes": ["project"],
+            "user_id": _PROJECT_USER,
+            "filters": {"pinned": True},
+            "purpose": "pinned",
+        },
+    )
+
+    assert response.status_code == 200
+    assert [result["id"] for result in response.json()["results"]] == ["mem-1"]
+    assert search_calls and all(call["threshold"] == 0.0 for call in search_calls)
+    assert all("purpose" not in call["filters"] for call in search_calls)
+    events = _events(capsys)
+    (event,) = _by_kind(events, "query_event")
+    assert set(event) == _QUERY_EVENT_KEYS
+    assert event["purpose"] == "pinned"
+    assert event["filters"] == {"pinned": True}
+    (hit,) = _by_kind(events, "memory_hit")
+    assert hit["purpose"] == "pinned"
+    assert hit["memory_id"] == "mem-1"
+    assert _sample("memory_retrieve_total", user_id=_PROJECT_USER, agent_id="") == retrieve_before
+    assert _sample("memory_retrieve_hits", user_id=_PROJECT_USER, agent_id="") == hits_before
+    assert _sample("retrieval_duration_seconds_count", stage="total") == stages_before
+    assert (
+        _sample(
+            "memory_operations_total",
+            operation="retrieve",
+            user_id=_PROJECT_USER,
+            agent_id="",
+        )
+        == ops_before
+    )
+
+
+def test_retrieve_default_purpose_keeps_default_threshold_and_metrics(
+    monkeypatch: MonkeyPatch, capsys
+) -> None:
+    search_calls: list[dict[str, Any]] = []
+    client = _build_client(monkeypatch, search_calls=search_calls)
+    capsys.readouterr()
+    retrieve_before = _sample("memory_retrieve_total", user_id=_PROJECT_USER, agent_id="")
+    stages_before = _sample("retrieval_duration_seconds_count", stage="total")
+    ops_before = _sample(
+        "memory_operations_total",
+        operation="retrieve",
+        user_id=_PROJECT_USER,
+        agent_id="",
+    )
+
+    response = client.post(
+        "/retrieve",
+        json={"query": "canonical retrieve endpoint", "scopes": ["project"],
+              "user_id": _PROJECT_USER},
+    )
+
+    assert response.status_code == 200
+    assert search_calls and all(call["threshold"] == 0.1 for call in search_calls)
+    events = _events(capsys)
+    (event,) = _by_kind(events, "query_event")
+    assert event["purpose"] is None
+    assert all(hit["purpose"] is None for hit in _by_kind(events, "memory_hit"))
+    assert _sample("memory_retrieve_total", user_id=_PROJECT_USER, agent_id="") == retrieve_before + 1
+    assert _sample("retrieval_duration_seconds_count", stage="total") > stages_before
+    assert (
+        _sample(
+            "memory_operations_total",
+            operation="retrieve",
+            user_id=_PROJECT_USER,
+            agent_id="",
+        )
+        == ops_before + 1
+    )
 
 
 # ---------------------------------------------------------------------------

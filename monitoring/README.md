@@ -6,8 +6,8 @@ Three data sources feed Grafana (http://localhost:3000 by default; override with
 | Path | Source | Store | Dashboards |
 | --- | --- | --- | --- |
 | Metrics | `mem0-server` `/metrics` | Prometheus | Overview, Retrieval Pipeline, Memory Operations |
-| Query/write events | `mem0-server` stdout (JSON lines) | Loki | **Query Misses**, **Hot Memories**, **Write Quality** |
-| Corpus state and memory text | `public.mem0_memories` | Postgres (read-only role `grafana_ro`) | **Decay**, **Write Quality** (corpus panels), **Hot Memories** (*Top memories by hits*) |
+| Query/write events | `mem0-server` stdout (JSON lines) | Loki | **Query Misses**, **Hot Memories**, **Write Quality**, **Pinned** (pinned fetches only) |
+| Corpus state and memory text | `public.mem0_memories` | Postgres (read-only role `grafana_ro`) | **Decay**, **Write Quality** (corpus panels), **Pinned**, **Hot Memories** (*Top memories by hits*) |
 
 This guide covers the event path (Loki + Alloy) and read-only Postgres corpus
 queries. Metrics show HTTP/operation activity; events show actual search/write
@@ -22,13 +22,13 @@ mem0-server  --stdout-->  Docker json-file log  --docker.sock (ro)-->  Alloy  --
  (query_event,                                    discovery.docker       keep lines            14d          dashboards
   memory_hit JSON                                 only "mem0-server"     starting with         retention    Query Misses
   + plain text logs)                                                     {"event":             (compactor)  Hot Memories
-                                                                         extract 6 labels
+                                                                         extract 7 labels
 ```
 
 Emitter: `server/services/query_events.py` (logger `mem0.events`). One compact JSON object per line:
 
-* `query_event` - one per `/search`, `/retrieve`, `/query`: `ts, request_id, endpoint, query, query_truncated, filters, scopes, limit, user_id, agent_id, run_id, project, hits, lexical, semantic, rerank, degraded, degradation_reasons, latency_ms`. `/query` events carry one extra key, `candidates`: the number of retrieval results *before* the `min_score_memory` threshold (`candidates>0` with `hits=0` means results were filtered by the score threshold). The key is absent on `/search` and `/retrieve`. `project` is the readable id when the client sends one (e.g. `git:github.com/org/repo`), else the hash parsed from `user_id`; it is truncated to 200 chars.
-* `memory_hit` - one per returned memory (max 50 per request): `ts, request_id, endpoint, memory_id, rank, score, user_id, agent_id, project`.
+* `query_event` - one per `/search`, `/retrieve`, `/query`: `ts, request_id, endpoint, query, query_truncated, filters, scopes, limit, user_id, agent_id, run_id, project, purpose, hits, lexical, semantic, rerank, degraded, degradation_reasons, latency_ms`. `/query` events carry one extra key, `candidates`: the number of retrieval results *before* the `min_score_memory` threshold (`candidates>0` with `hits=0` means results were filtered by the score threshold). The key is absent on `/search` and `/retrieve`. `project` is the readable id when the client sends one (e.g. `git:github.com/org/repo`), else the hash parsed from `user_id`; it is truncated to 200 chars. `purpose` is `pinned` only on the plugin's pinned-memory fetches and absent otherwise; pinned fetches are not counted in the Prometheus `memory_retrieve_*` and `retrieval_*` metrics (`memory_operations_total{operation="retrieve"}` still counts each of the three requests of a load).
+* `memory_hit` - one per returned memory (max 50 per request): `ts, request_id, endpoint, memory_id, rank, score, user_id, agent_id, project, purpose` (`purpose` as for `query_event`).
 * `write_event` - one per `/memories` add, fresh or replayed (`endpoint=add`): `ts, request_id, user_id, agent_id, project, infer, write_status` (`saved`, `skipped` or `failed`), `skip_reason`, `error_type`, `replayed`, `extraction_failed`, `extracted_count`, `saved_count`, `skipped_duplicate_count`, `type_decision`, `type_stable_fact`, `type_procedure`, `type_problem_fix`, `type_untyped`, `policy_version`, `llm_model`, `capture_kind`, `latency_ms`. `extracted_count` is `null` with `infer=false`, on failed adds and on replays; `skipped_duplicate_count` is extracted minus saved and `null` in the same cases; `type_*` count the saved memories per stored `type` (`type_untyped` also covers `infer=false` writes without a metadata `type`). `error_type` is the exception class name of a failed add (`null` otherwise, never the message). The same fresh adds are counted in the Prometheus counter `memory_write_outcomes_total{outcome}` (`saved`, `skipped`, `empty_extraction`, `failed`; replays excluded).
 
 Memory text is never logged. Missing ids are `""`; `lexical`, `semantic`, `rerank` are `null` when a stage did not run. `/query` takes `lexical`/`semantic`/`rerank`/`degraded`/`degradation_reasons` from the underlying retrieval response (plus its own `memory_store: ...` reason when retrieval failed).
@@ -47,6 +47,7 @@ Loki labels are low-cardinality only; everything else stays in the log line and 
 | `user_id` | JSON `user_id` | omitted when empty |
 | `agent_id` | JSON `agent_id` | omitted when empty |
 | `project` | JSON `project` | omitted when empty |
+| `purpose` | JSON `purpose` | `pinned` on pinned fetches only; omitted otherwise |
 
 Never made labels: `query`, `memory_id`, `request_id` (unbounded cardinality). Use `| json` for them.
 
@@ -65,7 +66,7 @@ Grafana does not depend on Loki: the Prometheus-based dashboards start even if L
 
 The read-only Postgres role for the memory text is created automatically: `docker compose up -d` (and `start.sh`) also runs the one-shot service `grafana-pg-init` (see [Memory text](#memory-text-postgres-read-only)). Normally no manual step is needed; see the fresh-database recovery below if it times out.
 
-Dashboards (folder root): **Mem0 - Query Misses** (`mem0-query-misses`), **Mem0 - Hot Memories** (`mem0-hot-memories`) and **Mem0 - Write Quality** (`mem0-write-quality`, the `write_event` path: outcomes, empty extraction, duplicate skips, type mix, failures, writes per project). Every Mem0 dashboard has a "Mem0 dashboards" dropdown to jump between them.
+Dashboards (folder root): **Mem0 - Query Misses** (`mem0-query-misses`), **Mem0 - Hot Memories** (`mem0-hot-memories`) and **Mem0 - Write Quality** (`mem0-write-quality`, the `write_event` path: outcomes, empty extraction, duplicate skips, type mix, failures, writes per project), and **Mem0 - Pinned** (`mem0-pinned`: pinned memories in Postgres, pinned fetches in Loki). Every Mem0 dashboard has a "Mem0 dashboards" dropdown to jump between them.
 
 Retention is **14 days** (`limits_config.retention_period: 336h` and `compactor.retention_enabled: true` in `loki/loki-config.yaml`). Compaction removes data roughly 2h after it expires. Loki is not published on a host port; only Grafana and Alloy reach it.
 
@@ -112,9 +113,11 @@ Fallback (manual, same SQL): `./monitoring/postgres/create-grafana-ro.sh` (uses 
 | Writes are not saved, or many adds come back `skipped` | Write Quality: *Saved share*, *Write outcomes per minute*, *Duplicate-skip ratio* | `skipped` with `skip_reason=no_new_memories` and `extracted_count=0` = the extractor found nothing (check the *Empty-extraction rate*); high *duplicate-skip ratio* = the same facts are captured again. Read `llm_model` on the event if the rate changed after a model switch. |
 | Extraction returns invalid output | Write Quality: *Extraction failures and failed writes* | `extraction_failed=true` = the LLM output did not match the schema; check `llm_model` and the policy version. `write failed` = the add raised; `error_type` names the exception class (`MemoryWriteError` for extraction or persistence failure, `ValueError` for an invalid request, `WritePendingError` or `WriteConflictError` for a capture_id clash, otherwise the backend's exception); see Memory Operations. |
 | New memories have no `type` | Write Quality: *Type mix of new memories*, *Corpus type mix* | `type_untyped` growing = the extractor stopped labelling (policy version or model); the corpus panel shows the overall share. |
+| Pinned memories are not reaching the agent | Pinned: *Empty-fetch rate*, *Rows returned vs cap*, *Pinned memories* table | Empty-fetch rate high while approved project pins exist = the pinned query finds nothing; check the table's `state` and `project`. `returned` at the dashed cap line (5 per scope) = that scope is full; the plugin leaves out the oldest extra pins. One pinned load is three `query_event`s (project pins, global pins, overview); the panels count only the project-pins request for the load and empty-fetch rates. |
+| Pending pin requests pile up | Pinned: *Pending pin requests*, *Oldest pending request (days)* | Review the `pending` rows in the CMS (approve or reject); an old oldest-pending value means nobody is reviewing. |
 ## LogQL per panel
 
-Grafana replaces `$endpoint`, `$project`, `$agent_id`, `$user_id`. When pasting in Explore, replace each with `.*` (or a concrete value). Write the stream selector once:
+Query Misses and Hot Memories add `purpose!="pinned"` to every selector, so pinned fetches do not count there; the Pinned dashboard selects `purpose="pinned"`. Grafana replaces `$endpoint`, `$project`, `$agent_id`, `$user_id`. When pasting in Explore, replace each with `.*` (or a concrete value). Write the stream selector once:
 
 ```
 {service="mem0-server",event="query_event",endpoint=~"$endpoint",project=~"$project",agent_id=~"$agent_id",user_id=~"$user_id"}
@@ -181,10 +184,18 @@ Memory text is not in the logs: the *Top memories by hits* table reads it from P
 ## Privacy and security
 
 * `query_event` lines contain the **raw query text** (first 500 chars) and the **filters** of every search. They are stored in Loki for 14 days and shown in the Query Misses tables.
-* The Hot Memories table shows **memory text** (first 100 chars) from Postgres. The datasource `mem0-pg` can read `id` and the whole `payload` (text, user/agent ids, metadata) of every memory, for all users and projects.
+* The Hot Memories table shows **memory text** (first 100 chars) from Postgres, and the Pinned table shows it (first 120 chars). The datasource `mem0-pg` can read `id` and the whole `payload` (text, user/agent ids, metadata) of every memory, for all users and projects.
 * Grafana runs with **anonymous access as Admin** (`GF_AUTH_ANONYMOUS_ORG_ROLE: Admin`, port 3000): anyone who can reach port 3000 can read all of it and can also open Explore on Loki and on `mem0-pg` (read-only, but full `payload`). Do not expose port 3000 beyond trusted hosts; this setup is meant for local use.
 * The `alloy` container mounts **`/var/run/docker.sock` read-only**. Read-only on the socket file does not limit the Docker API: a compromised Alloy container could still control Docker. Alloy is pinned, has no published ports, and `no-new-privileges` is set; keep it that way.
+* **Pin approval requires `X-Admin-Token`** equal to `MEM0_ADMIN_TOKEN` (set in `.env`); missing or wrong token -> 401, unset or empty `MEM0_ADMIN_TOKEN` -> 503 (approvals disabled). Other `/admin/*` routes remain unauthenticated.
+  The token protects against agents without host access (`docker inspect`, readable `.env`), not against every local process.
+* **Rejecting an overview keeps the row**, so the bootstrap notice will not fire again for that project. To get a new overview, delete the overview in the CMS.
+* An admin text edit keeps an approved pin only when the text is unchanged; a text change resets it to `pending` for re-approval.
 * Do not log secrets in queries. If a project stores sensitive data, remove the `query` and `filters` fields at the source (`server/services/query_events.py`) rather than hiding them in dashboards.
+
+## Project names
+
+The Decay dashboard names projects from a static `names` VALUES list in its SQL. The CMS does not read that list: it resolves names in `server/services/project_names.py` as alias (table `mem0_project_aliases`, renamed in the CMS) > name derived from `project_id` > legacy list (`server/services/legacy_project_names.json`, a copy of the dashboard list) > `unknown <hash>`. The dashboard list is still static, so a name set in the CMS does not show here until the dashboard reads `mem0_project_aliases`.
 
 ## Troubleshooting
 
@@ -202,6 +213,7 @@ No data in the dashboards:
 5. Wrong time range: events older than 14 days are rejected/deleted; check the dashboard range.
 6. Loki fails to start with `permission denied` on `/loki`: fix ownership of `data/loki` (see Start).
 7. Variables show only "All": no labelled events exist yet in the range, or the events have empty `project`/`agent_id`/`user_id` (those labels are omitted).
+8. Pinned Loki panels stay empty while approved pins exist: the `purpose` label is missing. `curl -s -u admin:admin 'localhost:3000/api/datasources/proxy/uid/loki/loki/api/v1/label/purpose/values'` should list `pinned` after a pinned fetch. Missing: Alloy runs a config without `purpose` (`docker compose up -d alloy`).
 
 Targeted panel checks (no generated traffic needed):
 

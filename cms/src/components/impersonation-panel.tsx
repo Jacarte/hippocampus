@@ -8,7 +8,7 @@ type ImpersonationPanelProps = {
 }
 
 const IMPERSONATION_FIELDS = [
-  { label: 'Impersonate · User', key: 'user' as const },
+  { label: 'User', key: 'user' as const },
   { label: 'Agent', key: 'agent' as const },
   { label: 'Project', key: 'project' as const },
   { label: 'Run', key: 'run' as const },
@@ -55,21 +55,15 @@ export function ImpersonationPanel({ onImpersonate, totalMemoryCount }: Imperson
   }
 
   return (
-    <section className="hero-panel" aria-label="Impersonation controls">
-      <div className="hero-header">
-        <div className="section-stack">
-          <h1 className="hero-title">mem0.cms</h1>
-          <p className="hero-copy">
-            Impersonate, browse, edit, copy across users, and simulate decay.
-          </p>
-        </div>
-
-        <span className="count-badge">{totalMemoryCount ?? '—'} memories</span>
+    <section className="panel" aria-label="Impersonation controls">
+      <div className="panel-header">
+        <h2 className="panel-title">Impersonate</h2>
+        {totalMemoryCount !== undefined && <span className="count-badge">{totalMemoryCount.toLocaleString('en-GB')} memories</span>}
       </div>
-
-      <div className="field-grid">
+      <p className="panel-copy">Choose who new memories are written for. The first filled field sets the scope.</p>
+      <div className="field-row">
         {IMPERSONATION_FIELDS.map((field) => (
-          <label key={field.label} className="field-stack">
+          <label key={field.label} className="field-stack field-row-item">
             <span className="field-label">{field.label}</span>
             <input
               type="text"
@@ -86,8 +80,7 @@ export function ImpersonationPanel({ onImpersonate, totalMemoryCount }: Imperson
             </datalist>
           </label>
         ))}
-
-        <button type="button" className="button" onClick={handleSet}>
+        <button type="button" className="button field-row-action" onClick={handleSet}>
           Set impersonation
         </button>
       </div>

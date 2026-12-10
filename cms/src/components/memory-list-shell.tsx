@@ -1,8 +1,13 @@
-import { useState, useEffect, type CSSProperties } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { getHeatColor } from '../lib/mock-data.ts'
+import { ConfirmDialog } from './confirm-dialog.tsx'
+import { MemoryRow } from './memory-row.tsx'
 import { adminApi } from '../lib/api/admin.ts'
-import type { AdminMemoryFilters, AdminMemorySummary, ScopeKind } from '../lib/api/types.ts'
+import { runPerMemory, type BatchFailure } from '../lib/batch.ts'
+import { shortMemoryId } from '../lib/format.ts'
+import type { AdminMemoryFilters, AdminMemoryListResponse, PinnedFilter, ScopeKind } from '../lib/api/types.ts'
+
+const PAGE_SIZE = 20
 
 type MemoryListShellProps = {
   scope: ScopeKind
@@ -10,118 +15,131 @@ type MemoryListShellProps = {
   query?: string
   type?: string
   project?: string
+  pinned?: PinnedFilter
   refreshKey?: number
   onTotalCount?: (count: number) => void
   onDeleteSuccess?: () => void
 }
 
-function scopeToPrefix(scope: ScopeKind): string {
-  switch (scope) {
-    case 'user':
-      return 'u'
-    case 'agent':
-      return 'a'
-    case 'run':
-      return 'r'
-  }
+type ListState = {
+  requestKey: string
+  response?: AdminMemoryListResponse
+  error?: string
 }
 
-function formatDate(dateStr: string | null): string {
-  if (!dateStr) return '—'
-  try {
-    const d = new Date(dateStr)
-    return d.toLocaleDateString('en-GB', {
-      day: '2-digit',
-      month: '2-digit',
-      year: 'numeric',
-    })
-  } catch {
-    return dateStr
-  }
+function messageFor(err: unknown): string {
+  return err instanceof Error && err.message !== '' ? err.message : 'Failed to load memories'
 }
 
-export function MemoryListShell({ scope, scopeId, query, type, project, refreshKey, onTotalCount, onDeleteSuccess }: MemoryListShellProps) {
-  const [items, setItems] = useState<AdminMemorySummary[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+/**
+ * Library list: every memory matching the filters, with selection, bulk copy and delete, and paging.
+ * Selection and bulk actions cover only the rows on the current page; changing the page or any
+ * filter clears the selection.
+ */
+export function MemoryListShell({ scope, scopeId, query, type, project, pinned, refreshKey, onTotalCount, onDeleteSuccess }: MemoryListShellProps) {
   const [page, setPage] = useState(1)
-  const [totalPages, setTotalPages] = useState(1)
+  const [listState, setListState] = useState<ListState | null>(null)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+  const [reloadCount, setReloadCount] = useState(0)
   const [bulkCopyActive, setBulkCopyActive] = useState(false)
   const [bulkTargetScope, setBulkTargetScope] = useState<ScopeKind>('user')
   const [bulkTargetScopeId, setBulkTargetScopeId] = useState('')
   const [bulkCopying, setBulkCopying] = useState(false)
   const [bulkDeleting, setBulkDeleting] = useState(false)
+  const [pendingDeleteIds, setPendingDeleteIds] = useState<string[] | null>(null)
+  const [deleteNotice, setDeleteNotice] = useState<string | null>(null)
+  const [deleteFailures, setDeleteFailures] = useState<BatchFailure[]>([])
 
-  useEffect(() => {
+  // A new filter set starts on page one with nothing selected. The filter key is compared during
+  // render, so the request below never runs for the old page.
+  const filterKey = JSON.stringify([scope, scopeId, query ?? '', type ?? '', project ?? '', pinned ?? ''])
+  const [seenFilterKey, setSeenFilterKey] = useState(filterKey)
+  if (filterKey !== seenFilterKey) {
+    setSeenFilterKey(filterKey)
     setPage(1)
-  }, [scope, scopeId, query, type, project, refreshKey])
+    setSelectedIds(new Set())
+    setBulkCopyActive(false)
+  }
+
+  const requestKey = `${filterKey}:${page}:${refreshKey ?? 0}:${reloadCount}`
 
   useEffect(() => {
     let cancelled = false
-
-    setLoading(true)
-    setError(null)
 
     const filters: AdminMemoryFilters = {
       ...(scopeId ? { scope, scopeId } : {}),
       ...(query ? { query } : {}),
       ...(type ? { type } : {}),
       ...(project ? { project } : {}),
+      ...(pinned ? { pinned } : {}),
       page,
-      pageSize: 20,
+      pageSize: PAGE_SIZE,
     }
 
     adminApi
       .listMemories(filters)
       .then((response) => {
-        if (!cancelled) {
-          setItems(response.items)
-          setTotalPages(response.total_pages)
-          onTotalCount?.(response.total_items)
-          setLoading(false)
+        if (cancelled) return
+        // A delete can empty the last page; move back to the new last page instead of showing nothing.
+        if (response.items.length === 0 && response.total_pages > 0 && page > response.total_pages) {
+          setPage(response.total_pages)
+          return
         }
+        setListState({ requestKey, response })
+        onTotalCount?.(response.total_items)
       })
       .catch((err: unknown) => {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : 'Failed to load memories')
-          setLoading(false)
-        }
+        if (!cancelled) setListState({ requestKey, error: messageFor(err) })
       })
 
     return () => {
       cancelled = true
     }
-  }, [scope, scopeId, query, type, project, refreshKey, page])
+  }, [requestKey, scope, scopeId, query, type, project, pinned, page, onTotalCount])
 
-  const allSelected = items.length > 0 && selectedIds.size === items.length
+  const loading = listState?.requestKey !== requestKey
+  const response = loading ? undefined : listState?.response
+  const error = loading ? undefined : listState?.error
+  const items = response?.items ?? []
+  const totalPages = response?.total_pages ?? 1
+  const selectedOnPage = items.filter((item) => selectedIds.has(item.memory_id)).map((item) => item.memory_id)
+  const allOnPageSelected = items.length > 0 && selectedOnPage.length === items.length
 
-  const handleHeaderCheckbox = () => {
-    if (allSelected) {
-      setSelectedIds(new Set())
-    } else {
-      setSelectedIds(new Set(items.map((m) => m.memory_id)))
-    }
+  const changePage = (nextPage: number) => {
+    setPage(nextPage)
+    setSelectedIds(new Set())
+    setDeleteNotice(null)
+    setDeleteFailures([])
   }
 
-  const handleToggleItem = (memoryId: string) => {
+  const handlePageSelectAll = (selected: boolean) => {
     setSelectedIds((prev) => {
       const next = new Set(prev)
-      if (next.has(memoryId)) {
-        next.delete(memoryId)
-      } else {
+      for (const item of items) {
+        if (selected) next.add(item.memory_id)
+        else next.delete(item.memory_id)
+      }
+      return next
+    })
+  }
+
+  const handleSelectedChange = (memoryId: string, selected: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (selected) {
         next.add(memoryId)
+      } else {
+        next.delete(memoryId)
       }
       return next
     })
   }
 
   const handleBulkCopy = async () => {
-    if (!bulkTargetScopeId.trim() || selectedIds.size === 0) return
+    if (!bulkTargetScopeId.trim() || selectedOnPage.length === 0) return
     setBulkCopying(true)
     try {
-      const ids = [...selectedIds]
-      for (const id of ids) {
+      for (const id of selectedOnPage) {
         await adminApi.copyMemory(id, { target_scope: bulkTargetScope, target_scope_id: bulkTargetScopeId.trim() })
       }
       setSelectedIds(new Set())
@@ -133,205 +151,175 @@ export function MemoryListShell({ scope, scopeId, query, type, project, refreshK
     setBulkCopying(false)
   }
 
-  const handleDelete = async (memoryId: string) => {
-    try {
-      await adminApi.deleteMemory(memoryId)
-      setItems((prev) => prev.filter((m) => m.memory_id !== memoryId))
+  /**
+   * Deletes the confirmed ids one at a time. A failed id is listed with its reason and stays
+   * selected; the rest continue. The list reloads only when something was deleted.
+   */
+  const confirmDelete = async () => {
+    if (!pendingDeleteIds) return
+    const ids = pendingDeleteIds
+    setBulkDeleting(true)
+    setDeleteNotice(null)
+    setDeleteFailures([])
+
+    const result = await runPerMemory(ids, (id) => adminApi.deleteMemory(id))
+
+    const done = result.succeeded.length
+    const failed = result.failed.length
+    const base = `Deleted ${done} of ${ids.length} ${ids.length === 1 ? 'memory' : 'memories'}.`
+    setDeleteNotice(failed === 0 ? base : `${base} ${failed} failed; they stay selected.`)
+    setDeleteFailures(result.failed)
+    setSelectedIds(new Set(result.failed.map((failure) => failure.memoryId)))
+    setPendingDeleteIds(null)
+    setBulkDeleting(false)
+    if (done > 0) {
+      setReloadCount((count) => count + 1)
       onDeleteSuccess?.()
-    } catch {
-      // silent — no confirmation dialog per spec
     }
   }
 
-  const handleBulkDelete = async () => {
-    if (selectedIds.size === 0) return
-    setBulkDeleting(true)
-    const ids = [...selectedIds]
-    for (const id of ids) {
-      try {
-        await adminApi.deleteMemory(id)
-      } catch {
-        // continue deleting remaining items
-      }
-    }
-    setSelectedIds(new Set())
-    setBulkDeleting(false)
-    onDeleteSuccess?.()
-  }
+  const deleteCount = pendingDeleteIds?.length ?? 0
 
   return (
-    <section className="panel memory-section" aria-label="Memory list shell">
-      <div className="memory-toolbar">
+    <section className="memory-list-section" aria-label="Memory list">
+      <div className="list-toolbar">
         <label className="checkbox-row">
-          <input type="checkbox" checked={allSelected} onChange={handleHeaderCheckbox} />
-          <span className="panel-title">Memories</span>
+          <input
+            type="checkbox"
+            aria-label="Select every memory on this page"
+            checked={allOnPageSelected}
+            disabled={items.length === 0 || bulkDeleting}
+            onChange={(event) => handlePageSelectAll(event.target.checked)}
+          />
+          <span>Select page</span>
         </label>
-
-          <div className="toolbar-actions">
+        <div className="bulk-bar" role="group" aria-label="Bulk actions">
           <button
             type="button"
             className="button-ghost"
-            disabled={selectedIds.size === 0}
+            disabled={selectedOnPage.length === 0}
             onClick={() => setBulkCopyActive((v) => !v)}
           >
-            Copy to user…{selectedIds.size > 0 ? ` (${selectedIds.size})` : ''}
+            Copy to user…{selectedOnPage.length > 0 ? ` (${selectedOnPage.length})` : ''}
           </button>
           <button
             type="button"
-            className="button-text is-danger"
-            disabled={selectedIds.size === 0 || bulkDeleting}
-            onClick={handleBulkDelete}
+            className="button is-danger"
+            disabled={selectedOnPage.length === 0 || bulkDeleting}
+            onClick={() => setPendingDeleteIds(selectedOnPage)}
           >
-            {bulkDeleting ? 'Deleting…' : `Delete${selectedIds.size > 0 ? ` (${selectedIds.size})` : ''}`}
+            {bulkDeleting ? 'Deleting…' : `Delete${selectedOnPage.length > 0 ? ` (${selectedOnPage.length})` : ''}`}
           </button>
-          <div className="legend-stack" aria-label="Heat legend">
-            <span className="legend-copy">heat</span>
-            <div className="summary-row">
-              <div className="legend-bar" aria-hidden="true" />
-              <span className="legend-copy">cold → hot</span>
-            </div>
-          </div>
         </div>
+      </div>
 
-        {bulkCopyActive && selectedIds.size > 0 && (
-          <div className="bulk-copy-bar">
-            <label className="field-stack">
-              <span className="field-label">Target scope</span>
-              <select
-                className="control-select"
-                value={bulkTargetScope}
-                onChange={(e) => setBulkTargetScope(e.target.value as ScopeKind)}
-              >
-                <option value="user">user</option>
-                <option value="agent">agent</option>
-                <option value="run">run</option>
-              </select>
-            </label>
-            <label className="field-stack">
-              <span className="field-label">Target scope id</span>
-              <input
-                type="text"
-                className="control-input mono"
-                value={bulkTargetScopeId}
-                onChange={(e) => setBulkTargetScopeId(e.target.value)}
-                placeholder="e.g. bob"
-              />
-            </label>
-            <button
-              type="button"
-              className="button"
-              disabled={bulkCopying || !bulkTargetScopeId.trim()}
-              onClick={handleBulkCopy}
-            >
-              {bulkCopying ? 'Copying…' : `Copy ${selectedIds.size} memory${selectedIds.size === 1 ? '' : 'ies'}`}
+      {bulkCopyActive && selectedOnPage.length > 0 && (
+        <div className="bulk-copy">
+          <label className="field-stack">
+            <span className="field-label">Target scope</span>
+            <select className="control-select" value={bulkTargetScope} onChange={(e) => setBulkTargetScope(e.target.value as ScopeKind)}>
+              <option value="user">user</option>
+              <option value="agent">agent</option>
+              <option value="run">run</option>
+            </select>
+          </label>
+          <label className="field-stack">
+            <span className="field-label">Target scope id</span>
+            <input
+              type="text"
+              className="control-input mono"
+              value={bulkTargetScopeId}
+              onChange={(e) => setBulkTargetScopeId(e.target.value)}
+              placeholder="e.g. bob"
+            />
+          </label>
+          <div className="form-actions">
+            <button type="button" className="button" disabled={bulkCopying || !bulkTargetScopeId.trim()} onClick={handleBulkCopy}>
+              {bulkCopying ? 'Copying…' : `Copy ${selectedOnPage.length} memory${selectedOnPage.length === 1 ? '' : 'ies'}`}
             </button>
             <button type="button" className="button-ghost" onClick={() => setBulkCopyActive(false)}>
               Cancel
             </button>
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
-      {loading && <p className="memory-status-text">Loading…</p>}
-      {error && <p className="memory-status-text is-error">{error}</p>}
+      {deleteNotice && (
+        <p className="status-text" role="status">
+          {deleteNotice}
+        </p>
+      )}
+      {deleteFailures.length > 0 && (
+        <ul className="failure-list" aria-label="Failed memories">
+          {deleteFailures.map((failure) => (
+            <li key={failure.memoryId}>
+              <span className="mono">{shortMemoryId(failure.memoryId)}</span> {failure.message}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {loading && <p className="status-text">Loading…</p>}
+      {error && <p className="status-text is-error">{error}</p>}
 
       {!loading && !error && items.length === 0 && (
-        <p className="memory-status-text">{scopeId ? 'No memories found for this scope' : 'No memories in the system'}</p>
+        <p className="empty-text">{scopeId ? 'No memories found for this scope' : 'No memories in the system'}</p>
       )}
 
       {!loading && !error && items.length > 0 && (
-        <div className="memory-grid">
-          {items.map((memory) => {
-            const heat = memory.popularity?.total_visits ?? 0
-            const cardStyle = {
-              '--memory-accent': getHeatColor(heat),
-            } as CSSProperties
-            const memoryType = typeof memory.metadata?.type === 'string' ? memory.metadata.type : null
-            const rawAnchor = memory.metadata?.anchor as Record<string, unknown> | undefined
-            const memoryAnchor =
-              rawAnchor &&
-              typeof rawAnchor.type === 'string' &&
-              typeof rawAnchor.locator === 'string'
-                ? { type: rawAnchor.type, locator: rawAnchor.locator }
-                : null
+        <ul className="memory-list" aria-label="Library memories">
+          {items.map((memory) => (
+            <MemoryRow
+              key={memory.memory_id}
+              memory={memory}
+              selected={selectedIds.has(memory.memory_id)}
+              onSelectedChange={handleSelectedChange}
+              actions={
+                <>
+                  <Link className="button-text" to={`/library/${memory.memory_id}`}>
+                    Edit
+                  </Link>
+                  <Link className="button-text" to={`/library/${memory.memory_id}`}>
+                    Decay
+                  </Link>
+                  <button type="button" className="button-text is-danger" onClick={() => setPendingDeleteIds([memory.memory_id])}>
+                    Delete
+                  </button>
+                </>
+              }
+            />
+          ))}
+        </ul>
+      )}
 
-            return (
-              <article key={memory.memory_id} className="memory-card" style={cardStyle}>
-                <div className="memory-card-top">
-                  <div className="memory-stack">
-                    <label className="checkbox-cell">
-                      <input
-                        type="checkbox"
-                        aria-label={`Select ${memory.memory_id}`}
-                        checked={selectedIds.has(memory.memory_id)}
-                        onChange={() => handleToggleItem(memory.memory_id)}
-                      />
-                      <span className="micro-label">Select memory</span>
-                    </label>
-                    <div className="scope-tag-row">
-                      <span className="scope-tag">
-                        {scopeToPrefix(memory.scope)}:{memory.scope_id}
-                      </span>
-                      {memoryType && <span className="scope-tag type-tag">{memoryType}</span>}
-                      {memoryAnchor && (
-                        <span className="scope-tag anchor-tag">
-                          📎 {memoryAnchor.type}: {memoryAnchor.locator.slice(0, 30)}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  <span className="memory-heat">{heat}</span>
-                </div>
-
-                <p className="memory-summary">{memory.content}</p>
-
-                <div className="memory-card-footer">
-                  <p className="summary-meta">Created: {formatDate(memory.freshness?.created_at ?? null)}</p>
-                  <div className="summary-actions">
-                    <Link className="button-text is-link" to={`/memories/${memory.memory_id}`}>
-                      Edit
-                    </Link>
-                    <Link className="button-text is-link" to={`/memories/${memory.memory_id}`}>
-                      Decay
-                    </Link>
-                    <button
-                      type="button"
-                      className="button-text is-danger"
-                      onClick={() => handleDelete(memory.memory_id)}
-                    >
-                      Delete
-                    </button>
-                  </div>
-                </div>
-              </article>
-            )
-          })}
-        </div>
+      {pendingDeleteIds && (
+        <ConfirmDialog
+          title={deleteCount === 1 ? 'Delete this memory?' : `Delete ${deleteCount} memories?`}
+          confirmLabel={deleteCount === 1 ? 'Delete memory' : `Delete ${deleteCount}`}
+          busy={bulkDeleting}
+          onConfirm={confirmDelete}
+          onCancel={() => setPendingDeleteIds(null)}
+        >
+          <p>
+            {deleteCount === 1
+              ? 'The memory is removed from the store. This cannot be undone.'
+              : `${deleteCount} selected memories are removed from the store. This cannot be undone.`}
+          </p>
+        </ConfirmDialog>
       )}
 
       {!loading && totalPages > 1 && (
-        <div className="pagination-bar" style={{ display: 'flex', gap: 'var(--space-3)', alignItems: 'center', justifyContent: 'center' }}>
-          <button
-            type="button"
-            className="button-ghost"
-            disabled={page <= 1}
-            onClick={() => setPage((p) => p - 1)}
-          >
+        <nav className="pager" aria-label="Library pages">
+          <button type="button" className="button-ghost" disabled={page <= 1} onClick={() => changePage(page - 1)}>
             Prev
           </button>
-          <span style={{ fontSize: '0.85rem', color: 'var(--color-text-muted)' }}>
+          <span className="status-text">
             Page {page} of {totalPages}
           </span>
-          <button
-            type="button"
-            className="button-ghost"
-            disabled={page >= totalPages}
-            onClick={() => setPage((p) => p + 1)}
-          >
+          <button type="button" className="button-ghost" disabled={page >= totalPages} onClick={() => changePage(page + 1)}>
             Next
           </button>
-        </div>
+        </nav>
       )}
     </section>
   )

@@ -6,7 +6,7 @@ import re
 from collections import Counter
 from collections.abc import Sequence
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 
 from .tracing import (
     current_request_id,
@@ -69,6 +69,13 @@ def get_decay_settings_from_env() -> tuple[bool, float]:
                 decay_weight = parsed_weight
 
     return decay_enabled, decay_weight
+
+
+#: mem0 semantic score cut-off for normal retrieval.
+DEFAULT_SEMANTIC_THRESHOLD: float = 0.1
+#: Pinned fetches use a generic query, so every pinned memory must reach rerank.
+PINNED_SEMANTIC_THRESHOLD: float = 0.0
+PINNED_PURPOSE: str = "pinned"
 
 
 class RetrievalService:
@@ -196,7 +203,7 @@ class RetrievalService:
         identifier_params: dict[str, Any] | None,
         filters: dict[str, Any] | None = None,
         top_k: int = 20,
-        threshold: float = 0.1,
+        threshold: float = DEFAULT_SEMANTIC_THRESHOLD,
         rerank: bool = False,
     ) -> dict[str, Any]:
         """Build the explicit ``search`` kwargs for mem0 2.0.0.
@@ -382,6 +389,7 @@ class RetrievalService:
         agent_id: str | None = None,
         limit: int | None = None,
         filters: dict[str, Any] | None = None,
+        purpose: str | None = None,
     ) -> dict[str, Any]:
         normalized_limit = limit or self._default_result_limit
         requested_scopes = [
@@ -390,6 +398,10 @@ class RetrievalService:
         if not requested_scopes:
             raise ValueError("At least one retrieval scope is required.")
         self._include_cold_context(filters)
+        is_pinned_fetch = purpose == PINNED_PURPOSE
+        semantic_threshold = (
+            PINNED_SEMANTIC_THRESHOLD if is_pinned_fetch else DEFAULT_SEMANTIC_THRESHOLD
+        )
 
         identifier_params = self._identifier_params(
             user_id=user_id,
@@ -415,6 +427,7 @@ class RetrievalService:
                     query=query,
                     identifier_params=identifier_params,
                     filters=combined_filters,
+                    threshold=semantic_threshold,
                 )
             )
 
@@ -454,21 +467,23 @@ class RetrievalService:
                 )
 
         total_ms = total_elapsed_ms()
-        retrieval_duration_seconds.labels(stage="lexical").observe(lexical_latency_ms / 1000.0)
-        retrieval_duration_seconds.labels(stage="semantic").observe(semantic_latency_ms / 1000.0)
-        if rerank_applied:
-            retrieval_duration_seconds.labels(stage="rerank").observe(rerank_latency_ms / 1000.0)
-        retrieval_duration_seconds.labels(stage="total").observe(total_ms / 1000.0)
-        retrieval_candidates_count.labels(stage="lexical").observe(len(lexical_results))
-        retrieval_candidates_count.labels(stage="semantic").observe(len(semantic_results))
-        if lexical_reason is None and semantic_reason is None:
-            retrieval_candidates_count.labels(stage="rerank").observe(len(fused_candidates))
-        if lexical_reason is not None:
-            retrieval_degradations_total.labels(stage="lexical", reason=lexical_reason).inc()
-        if semantic_reason is not None:
-            retrieval_degradations_total.labels(stage="semantic", reason=semantic_reason).inc()
-        if rerank_reason is not None:
-            retrieval_degradations_total.labels(stage="rerank", reason=rerank_reason).inc()
+        if not is_pinned_fetch:
+            # Pinned fetches are housekeeping, not user recall: keep retrieval metrics clean.
+            retrieval_duration_seconds.labels(stage="lexical").observe(lexical_latency_ms / 1000.0)
+            retrieval_duration_seconds.labels(stage="semantic").observe(semantic_latency_ms / 1000.0)
+            if rerank_applied:
+                retrieval_duration_seconds.labels(stage="rerank").observe(rerank_latency_ms / 1000.0)
+            retrieval_duration_seconds.labels(stage="total").observe(total_ms / 1000.0)
+            retrieval_candidates_count.labels(stage="lexical").observe(len(lexical_results))
+            retrieval_candidates_count.labels(stage="semantic").observe(len(semantic_results))
+            if lexical_reason is None and semantic_reason is None:
+                retrieval_candidates_count.labels(stage="rerank").observe(len(fused_candidates))
+            if lexical_reason is not None:
+                retrieval_degradations_total.labels(stage="lexical", reason=lexical_reason).inc()
+            if semantic_reason is not None:
+                retrieval_degradations_total.labels(stage="semantic", reason=semantic_reason).inc()
+            if rerank_reason is not None:
+                retrieval_degradations_total.labels(stage="rerank", reason=rerank_reason).inc()
 
         reasons = [
             reason
@@ -706,6 +721,7 @@ class RetrievalService:
         identifier_params: dict[str, Any],
         filters: dict[str, Any] | None,
         top_k: int = 20,
+        threshold: float = DEFAULT_SEMANTIC_THRESHOLD,
     ) -> tuple[Any, float, bool]:
         """Run semantic search with shared eligibility before result limiting.
 
@@ -727,6 +743,8 @@ class RetrievalService:
                 not fire.
             top_k: Maximum number of results.  Defaults to the mem0 2.0.0
                 default (``20``).
+            threshold: Minimum mem0 similarity score.  Pinned fetches pass
+                ``0.0``.
 
         Returns:
             A 3-tuple ``(response, semantic_elapsed_ms, semantic_degraded)``
@@ -745,6 +763,7 @@ class RetrievalService:
                         identifier_params=identifier_params,
                         filters=metadata_filters,
                         top_k=candidate_limit,
+                        threshold=threshold,
                     )
                     response = memory_instance.search(query=query, **mem0_kwargs)
                     records = self._coerce_records(response)
@@ -1027,6 +1046,7 @@ class RetrievalService:
         query: str,
         identifier_params: dict[str, Any],
         filters: dict[str, Any] | None,
+        threshold: float = DEFAULT_SEMANTIC_THRESHOLD,
     ) -> tuple[list[dict[str, Any]], float, str | None]:
         """Run semantic search and return annotated candidates, swallowing failures.
 
@@ -1045,6 +1065,7 @@ class RetrievalService:
             filters: Caller-supplied metadata filters; entity-id keys are
                 stripped so the mem0 2.0.0 top-level-entity guard does
                 not fire.
+            threshold: Minimum mem0 similarity score; pinned fetches pass ``0.0``.
 
         Returns:
             A 3-tuple ``(semantic_results, semantic_elapsed_ms, reason)``
@@ -1059,6 +1080,7 @@ class RetrievalService:
                     identifier_params=identifier_params,
                     filters=filters,
                     top_k=self._semantic_candidate_limit,
+                    threshold=threshold,
                 )
             except Exception as exc:
                 trace_backend_error("retrieval.semantic_stage", exc)
@@ -1571,12 +1593,20 @@ class HeuristicReranker:
 
     @classmethod
     def _half_life_days(cls, metadata: dict[str, Any]) -> float:
-        """Return the half-life in days for a memory's metadata.
+        """Return the half-life in days for a memory's metadata."""
+        half_life_days, _ = cls._half_life_with_source(metadata)
+        return half_life_days
+
+    @classmethod
+    def _half_life_with_source(
+        cls, metadata: dict[str, Any]
+    ) -> tuple[float, Literal["explicit", "type", "fallback"]]:
+        """Return the half-life in days and where it came from.
 
         An explicit positive ``decay_half_life_days`` wins; otherwise the value
-        is derived from the memory type.  Non-numeric and non-positive values
-        are ignored because a zero or negative half-life has no meaningful
-        curve (``AdminFreshnessInfo`` likewise requires it to be > 0).
+        is derived from the memory type, and unknown or missing types use the
+        fallback.  Non-numeric and non-positive values are ignored because a
+        zero or negative half-life has no meaningful curve.
         """
         explicit_half_life = metadata.get("decay_half_life_days")
         if (
@@ -1584,14 +1614,12 @@ class HeuristicReranker:
             and not isinstance(explicit_half_life, bool)
             and explicit_half_life > 0
         ):
-            return float(explicit_half_life)
+            return float(explicit_half_life), "explicit"
 
         memory_type = metadata.get("type") or metadata.get("memory_type")
-        if isinstance(memory_type, str):
-            return cls._DEFAULT_HALF_LIFE_DAYS.get(
-                memory_type, cls._FALLBACK_HALF_LIFE_DAYS
-            )
-        return cls._FALLBACK_HALF_LIFE_DAYS
+        if isinstance(memory_type, str) and memory_type in cls._DEFAULT_HALF_LIFE_DAYS:
+            return cls._DEFAULT_HALF_LIFE_DAYS[memory_type], "type"
+        return cls._FALLBACK_HALF_LIFE_DAYS, "fallback"
 
     @staticmethod
     def _parse_timestamp(value: Any) -> float | None:

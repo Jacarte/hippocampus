@@ -39,19 +39,20 @@ export function CopyActionShell({ sourceLabel, sourceMemoryId, onCopy }: CopyAct
   }
 
   return (
-    <Panel
-      eyebrow="copy"
-      title="Copy to user"
-      subtitle="The scaffold keeps copy isolated so provenance, impersonation, and delete stay separate when the real admin flow lands."
-    >
-      <div className="detail-grid">
-        <label className="field-stack">
-          <span className="field-label">Source memory</span>
-          <input className="control-input mono" value={sourceLabel} readOnly />
+    <Panel title="Copy to user">
+      <div className="form-grid">
+        <label className="form-label" htmlFor="copy-source">
+          Source
         </label>
-        <label className="field-stack">
-          <span className="field-label">Target scope</span>
+        <div className="form-field">
+          <input id="copy-source" className="control-input mono" value={sourceLabel} readOnly />
+        </div>
+        <label className="form-label" htmlFor="copy-scope">
+          Target scope
+        </label>
+        <div className="form-field">
           <select
+            id="copy-scope"
             className="control-select"
             value={targetScope}
             onChange={(e) => {
@@ -63,48 +64,36 @@ export function CopyActionShell({ sourceLabel, sourceMemoryId, onCopy }: CopyAct
             <option value="agent">agent</option>
             <option value="run">run</option>
           </select>
+        </div>
+        <label className="form-label" htmlFor="copy-scope-id">
+          Target scope id
         </label>
+        <div className="form-field">
+          <input
+            id="copy-scope-id"
+            className="control-input mono"
+            value={targetScopeId}
+            onChange={(e) => {
+              setTargetScopeId(e.target.value)
+              if (status === 'success' || status === 'error') setStatus('idle')
+            }}
+            placeholder="e.g. bob"
+          />
+        </div>
       </div>
 
-      <label className="field-stack">
-        <span className="field-label">Target scope id</span>
-        <input
-          className="control-input mono"
-          value={targetScopeId}
-          onChange={(e) => {
-            setTargetScopeId(e.target.value)
-            if (status === 'success' || status === 'error') setStatus('idle')
-          }}
-          placeholder="e.g. bob"
-        />
-      </label>
-
-      {status === 'success' && (
-        <p className="surface-note">Memory copied successfully.</p>
-      )}
-      {status === 'error' && (
-        <p className="surface-note is-error">Failed to copy memory.</p>
-      )}
+      <div className="form-actions">
+        <button type="button" className="button" disabled={!canCopy} onClick={handleCopy}>
+          {status === 'loading' ? 'Copying…' : 'Copy memory'}
+        </button>
+        {status === 'success' && <span className="status-text">Memory copied successfully.</span>}
+        {status === 'error' && <span className="form-error" role="alert">Failed to copy memory.</span>}
+      </div>
       {status === 'idle' && (
-        <p className="surface-note">
-          Writes from this shell add <span className="mono">impersonated_by=admin</span> and copy
-          provenance via the admin API.
+        <p className="helper-text">
+          Writes from this shell add <span className="mono">impersonated_by=admin</span> and copy provenance via the admin API.
         </p>
       )}
-
-      <div className="detail-actions">
-        <button
-          type="button"
-          className="button"
-          disabled={!canCopy}
-          onClick={handleCopy}
-        >
-          {status === 'loading' ? 'Copying…' : 'Prepare copy'}
-        </button>
-        <button type="button" className="button-ghost" disabled>
-          Preview provenance
-        </button>
-      </div>
     </Panel>
   )
 }

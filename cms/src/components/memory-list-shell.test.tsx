@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 // `setupFiles` is runtime-only, so TS language services do not see the
 // `toBeInTheDocument` type augmentation unless the augmenting module is
@@ -8,6 +8,7 @@ import '@testing-library/jest-dom/vitest'
 
 import { AppShell } from './app-shell.tsx'
 import { MemoryListShell } from './memory-list-shell.tsx'
+import type { PinnedFilter } from '../lib/api/types.ts'
 import type { AdminMemoryListResponse, AdminMemorySummary } from '../lib/api/types.ts'
 
 // Stub every method on `adminApi`. The render-fidelity test only drives
@@ -18,10 +19,12 @@ vi.mock('../lib/api/admin.ts', () => ({
     listMemories: vi.fn(),
     getHealth: vi.fn(),
     listScopes: vi.fn(),
+    listProjects: vi.fn(() => Promise.resolve([])),
     getMemoryDetail: vi.fn(),
     createMemory: vi.fn(),
     updateMemory: vi.fn(),
     copyMemory: vi.fn(),
+    setPinned: vi.fn(),
     recordVisit: vi.fn(),
     deleteMemory: vi.fn(),
     deleteEmptyMemories: vi.fn(),
@@ -43,7 +46,7 @@ describe('AppShell navigation', () => {
     vi.restoreAllMocks()
   })
 
-  it('keeps the overview and memories links without exposing index navigation', () => {
+  it('offers the worklist, library, pins and add links without exposing index navigation', () => {
     render(
       <MemoryRouter>
         <AppShell />
@@ -51,9 +54,12 @@ describe('AppShell navigation', () => {
     )
 
     const navigation = screen.getByRole('navigation', { name: 'Primary navigation' })
-    expect(navigation).toHaveTextContent('Overview')
-    expect(navigation).toHaveTextContent('Memories')
+    expect(navigation).toHaveTextContent('Worklist')
+    expect(navigation).toHaveTextContent('Library')
+    expect(navigation).toHaveTextContent('Pins')
+    expect(navigation).toHaveTextContent('Add')
     expect(navigation).not.toHaveTextContent('Index')
+    expect(navigation).not.toHaveTextContent('Overview')
   })
 })
 
@@ -82,10 +88,11 @@ function renderShell(
   scope: 'user' | 'agent' | 'run' = 'user',
   scopeId = 'alice',
   onTotalCount?: (count: number) => void,
+  pinned?: PinnedFilter,
 ) {
   return render(
     <MemoryRouter>
-      <MemoryListShell scope={scope} scopeId={scopeId} onTotalCount={onTotalCount} />
+      <MemoryListShell scope={scope} scopeId={scopeId} onTotalCount={onTotalCount} pinned={pinned} />
     </MemoryRouter>,
   )
 }
@@ -198,7 +205,7 @@ describe('MemoryListShell render fidelity', () => {
 
     // Anchor snippet — emoji + `type:` + locator truncated to 30 chars.
     // The fixture locator is 30 chars long, so it renders in full.
-    const anchorSnippet = screen.getByText(/📎\s*file:\s*src\/router\/index\.tsx#L1-L20/)
+    const anchorSnippet = screen.getByText(/file:\s*src\/router\/index\.tsx#L1-L20/)
     expect(anchorSnippet).toBeInTheDocument()
 
     // Summary content — verbatim text from the API response.
@@ -300,7 +307,7 @@ describe('MemoryListShell render fidelity', () => {
 
     // No anchor snippet — paperclip marker only appears when the anchor
     // object is well-formed (`type` + `locator` strings).
-    expect(screen.queryByText(/📎/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/file:/)).not.toBeInTheDocument()
   })
 })
 
@@ -381,5 +388,216 @@ describe('MemoryListShell count-to-grid integration', () => {
       expect(onTotalCount).toHaveBeenCalledTimes(1)
     })
     expect(onTotalCount).toHaveBeenCalledWith(47)
+  })
+})
+
+describe('MemoryListShell pin badge and pinned filter', () => {
+  beforeEach(() => {
+    listMemoriesMock.mockReset()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('shows a pinned badge for approved pins and a pending badge for pending pins, beside the type badge', async () => {
+    const approved = makeSummary({
+      memory_id: 'mem-approved',
+      content: 'Approved pin.',
+      metadata: { type: 'decision', pinned: true },
+    })
+    const pending = makeSummary({
+      memory_id: 'mem-pending',
+      content: 'Pending pin.',
+      metadata: { type: 'procedure', pinned: 'pending' },
+    })
+    const plain = makeSummary({
+      memory_id: 'mem-plain',
+      content: 'Unpinned memory.',
+      metadata: { type: 'stable-fact' },
+    })
+    listMemoriesMock.mockResolvedValueOnce(makeListResponse([approved, pending, plain]))
+
+    renderShell()
+
+    const pinnedBadge = await screen.findByText('pinned')
+    expect(pinnedBadge).toHaveClass('pin-tag')
+    expect(pinnedBadge.previousElementSibling).toHaveTextContent('decision')
+
+    const pendingBadge = screen.getByText('pending')
+    expect(pendingBadge).toHaveClass('pin-tag', 'is-pending')
+    expect(pendingBadge.previousElementSibling).toHaveTextContent('procedure')
+
+    // Exactly two pin badges: the unpinned card must not get one.
+    expect(screen.getAllByText(/^(pinned|pending)$/)).toHaveLength(2)
+  })
+
+  it('sends the pinned filter to the list endpoint and omits it when unset', async () => {
+    listMemoriesMock.mockResolvedValue(makeListResponse([]))
+
+    const { unmount } = renderShell('user', 'alice', undefined, 'pending')
+    await waitFor(() => {
+      expect(listMemoriesMock).toHaveBeenCalledTimes(1)
+    })
+    expect(listMemoriesMock.mock.calls[0]?.[0]?.pinned).toBe('pending')
+    unmount()
+
+    renderShell('user', 'alice')
+    await waitFor(() => {
+      expect(listMemoriesMock).toHaveBeenCalledTimes(2)
+    })
+    expect(listMemoriesMock.mock.calls[1]?.[0]?.pinned).toBeUndefined()
+  })
+})
+
+
+describe('MemoryListShell delete confirm', () => {
+  beforeEach(() => {
+    listMemoriesMock.mockReset()
+    vi.mocked(adminApi.deleteMemory).mockReset()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('confirms a single delete before calling the API', async () => {
+    listMemoriesMock.mockResolvedValue(makeListResponse([makeSummary({ memory_id: 'mem-del', content: 'Delete me.' })]))
+    vi.mocked(adminApi.deleteMemory).mockResolvedValue(undefined)
+
+    renderShell()
+    const card = within(await screen.findByRole('listitem'))
+    fireEvent.click(card.getByRole('button', { name: 'Delete' }))
+
+    const dialog = await screen.findByRole('alertdialog', { name: 'Delete this memory?' })
+    expect(adminApi.deleteMemory).not.toHaveBeenCalled()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(adminApi.deleteMemory).not.toHaveBeenCalled()
+
+    fireEvent.click(card.getByRole('button', { name: 'Delete' }))
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete memory' }))
+
+    await waitFor(() => {
+      expect(adminApi.deleteMemory).toHaveBeenCalledWith('mem-del')
+    })
+  })
+
+  it('confirms a bulk delete with the selected count', async () => {
+    listMemoriesMock.mockResolvedValue(
+      makeListResponse([makeSummary({ memory_id: 'mem-a' }), makeSummary({ memory_id: 'mem-b' })]),
+    )
+    vi.mocked(adminApi.deleteMemory).mockResolvedValue(undefined)
+
+    renderShell()
+    await screen.findAllByText('u:alice')
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select memory mem-a' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select memory mem-b' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete (2)' }))
+
+    const dialog = await screen.findByRole('alertdialog', { name: 'Delete 2 memories?' })
+    expect(adminApi.deleteMemory).not.toHaveBeenCalled()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete 2' }))
+    await waitFor(() => {
+      expect(adminApi.deleteMemory).toHaveBeenCalledTimes(2)
+    })
+  })
+})
+
+describe('MemoryListShell page-scoped selection and delete', () => {
+  const PAGE_ONE = [makeSummary({ memory_id: 'mem-a' }), makeSummary({ memory_id: 'mem-b' })]
+  const PAGE_TWO = [makeSummary({ memory_id: 'mem-c' })]
+
+  function pagedResponse(page: number) {
+    return {
+      items: page === 1 ? PAGE_ONE : PAGE_TWO,
+      page,
+      page_size: 20,
+      total_items: 3,
+      total_pages: 2,
+    }
+  }
+
+  beforeEach(() => {
+    listMemoriesMock.mockReset()
+    listMemoriesMock.mockImplementation((filters) => Promise.resolve(pagedResponse(filters.page ?? 1)))
+    vi.mocked(adminApi.deleteMemory).mockReset()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('clears the selection when the page changes', async () => {
+    renderShell()
+    await screen.findByRole('checkbox', { name: 'Select memory mem-a' })
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select memory mem-a' }))
+    expect(screen.getByRole('button', { name: 'Delete (1)' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByRole('checkbox', { name: 'Select memory mem-c' })
+
+    expect(screen.queryByRole('button', { name: /^Delete \(/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Select memory mem-c' })).not.toBeChecked()
+  })
+
+  it('clears the selection when a filter changes', async () => {
+    const { rerender } = renderShell()
+    await screen.findAllByText('u:alice')
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select memory mem-a' }))
+    expect(screen.getByRole('button', { name: 'Delete (1)' })).toBeInTheDocument()
+
+    rerender(
+      <MemoryRouter>
+        <MemoryListShell scope="user" scopeId="alice" query="pnpm" />
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => expect(listMemoriesMock).toHaveBeenLastCalledWith(expect.objectContaining({ query: 'pnpm', page: 1 })))
+    await screen.findByRole('checkbox', { name: 'Select memory mem-a' })
+    expect(screen.getByRole('checkbox', { name: 'Select memory mem-a' })).not.toBeChecked()
+    expect(screen.queryByRole('button', { name: /^Delete \(/ })).not.toBeInTheDocument()
+  })
+
+  it('counts only the current page in the header checkbox', async () => {
+    renderShell()
+    await screen.findByRole('checkbox', { name: 'Select memory mem-a' })
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select every memory on this page' }))
+    expect(screen.getByRole('checkbox', { name: 'Select every memory on this page' })).toBeChecked()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByRole('checkbox', { name: 'Select memory mem-c' })
+
+    expect(screen.getByRole('checkbox', { name: 'Select every memory on this page' })).not.toBeChecked()
+  })
+
+  it('confirms the delete with the count of rows selected on this page', async () => {
+    renderShell()
+    await screen.findByRole('checkbox', { name: 'Select memory mem-a' })
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select memory mem-a' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete (1)' }))
+
+    const dialog = await screen.findByRole('alertdialog', { name: 'Delete this memory?' })
+    expect(within(dialog).getByRole('button', { name: 'Delete memory' })).toBeInTheDocument()
+    expect(adminApi.deleteMemory).not.toHaveBeenCalled()
+  })
+
+  it('lists each failed row with its reason and keeps it selected', async () => {
+    vi.mocked(adminApi.deleteMemory).mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('row is locked'))
+    renderShell()
+    await screen.findByRole('checkbox', { name: 'Select memory mem-a' })
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select memory mem-a' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select memory mem-b' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete (2)' }))
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete 2' }))
+
+    expect(await screen.findByText('Deleted 1 of 2 memories. 1 failed; they stay selected.')).toBeInTheDocument()
+    const failures = screen.getByRole('list', { name: 'Failed memories' })
+    expect(within(failures).getByText('row is locked')).toBeInTheDocument()
+    // The list reloads after a successful delete; the failed row comes back still selected.
+    expect(await screen.findByRole('checkbox', { name: 'Select memory mem-b' })).toBeChecked()
+    expect(screen.getByRole('button', { name: 'Delete (1)' })).toBeInTheDocument()
   })
 })

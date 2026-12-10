@@ -31,8 +31,9 @@ Start with `./start.sh`; rebuild one service with `docker compose up -d --build 
 - The pi client builds `user_id = <userId>:project:<hash(projectId)[:24]>` and sends `project`.
   Recall reads the project `user_id` plus every id in `legacyUserIds`
   (`~/.pi/agent/settings.json`, max 10; profiles under `~/.pi/agent/profiles/*` have their own copy).
-- There is no built-in global scope. A "global" memory = a memory under a fixed
+- There is no built-in global recall scope. A "global" memory = a memory under a fixed
   `user_id` that is added to `legacyUserIds`. It competes for the `recallLimit` slots.
+  The only `<userId>:global` ids are for pinned memories (see "Pinned memories"); recall does not read them unless they are in `legacyUserIds`.
 - `autoCapture` writes only to the project `user_id`.
 - The pi client sends no `agent_id`, so the `agent_id` label/dropdown is empty.
 
@@ -58,7 +59,7 @@ Start with `./start.sh`; rebuild one service with `docker compose up -d --build 
   hot-memory panels reflect agent search traffic.
 - Events must be a single stdout line starting with `{"event":`; Alloy drops anything else.
   Events carry ids, counts, scores, query (capped 500 chars) — never memory text.
-- Loki labels are low-cardinality only: `service, event, endpoint, user_id, agent_id, project`.
+- Loki labels are low-cardinality only: `service, event, endpoint, user_id, agent_id, project, purpose`.
   Never label `query`, `memory_id`, `request_id`. Empty values drop the label, so
   template variables use `allValue=".*"`.
 - Memory text in dashboards comes from Postgres via the read-only `grafana_ro` role
@@ -71,6 +72,10 @@ Start with `./start.sh`; rebuild one service with `docker compose up -d --build 
   (sha256 of the id, first 24 hex chars); legacy 12-char hashes (sha256 of the working-directory path, no longer written)
   come from a static `names` VALUES list inside the dashboard SQL, built by hashing local directories. 8 legacy hashes
   stay `unknown <hash>`. New legacy hashes will not appear, so the list does not need updates.
+  The CMS resolves project names server-side (`server/services/project_names.py`): alias in the `mem0_project_aliases`
+  table (set via `PUT /admin/projects/{hash}`), then a name derived from a `project_id` seen in the corpus, then the legacy list
+  in `server/services/legacy_project_names.json` (a copy of the dashboard list; `tests/test_project_names.py` checks they agree), then `unknown <hash>`.
+  The dashboard list is still static and does not read the alias table; it could join `mem0_project_aliases` later.
 - Full details and troubleshooting: `monitoring/README.md`.
 
 ## Project overview bootstrap (pi client)
@@ -110,7 +115,24 @@ Dashboards live in `monitoring/grafana/provisioning/dashboards/*.json`
 7. A new dashboard must be mentioned in `monitoring/README.md` (symptom -> panel -> action).
 
 Existing: `mem0-overview`, `mem0-memory-operations`, `mem0-retrieval-pipeline`,
-`mem0-hot-memories`, `mem0-query-misses`, `mem0-decay`, `mem0-write-quality`.
+`mem0-hot-memories`, `mem0-query-misses`, `mem0-decay`, `mem0-write-quality`, `mem0-pinned`.
+
+## Pinned memories
+
+- Marker: `payload.pinned` (top-level metadata). `"true"` = approved; `"pending"` = requested, waiting for approval.
+  Pinned rows keep their `user_id`: the project id, or `<userId>:global` for global pins.
+- The pi plugin loads pinned memories into the agent's context with a fetch that sends `purpose: "pinned"`. The server
+  puts `purpose=pinned` on that request's `query_event` and `memory_hit` lines. Those fetches are excluded from the
+  Query Misses and Hot Memories dashboards and from the Prometheus retrieval metrics; they appear only on **Mem0 - Pinned**.
+- Dashboard *Mem0 - Pinned*: pinned counts, pending requests and oldest age, per-project table, and the pinned memories
+  table (Postgres); pinned fetches, rows returned vs cap, and empty-fetch rate (Loki).
+- Pin approval requires header `X-Admin-Token` equal to `MEM0_ADMIN_TOKEN` (constant-time compare). Missing or wrong
+  token -> 401; `MEM0_ADMIN_TOKEN` unset or empty -> 503 `pin approval disabled: set MEM0_ADMIN_TOKEN` (fail closed).
+  Only `POST /admin/memories/{id}/pin` is gated; other `/admin/*` routes remain unauthenticated.
+  The token protects against agents without host access (`docker inspect`, readable `.env`), not against every local process.
+- Admin text edits (`PUT /admin/memories/{id}`) keep an approved pin only when the text is unchanged; a text change writes `pending`.
+- Rejecting an overview keeps the row (`capture_kind: overview`, `pinned` cleared), so the bootstrap notice will not fire again for that project.
+  To get a new overview, delete the overview in the CMS.
 
 ## Gotchas
 

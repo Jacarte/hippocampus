@@ -1,11 +1,39 @@
-import type { FreshnessSummary } from './api/types.ts'
+import type { FreshnessSummary, HalfLifeSource } from './api/types.ts'
 
-/** Map memory type to a default half-life in days. */
+const MS_PER_DAY = 86_400_000
+
+/** Recency used when `created_at` is missing or unparseable: neutral, as on the server. */
+const NEUTRAL_RECENCY = 0.5
+
+/** Quarter applied to recency once `ttl_expires_at` has passed, as on the server. */
+const EXPIRED_TTL_FACTOR = 0.25
+
+/** Half-life by memory type; mirrors `_DEFAULT_HALF_LIFE_DAYS` in retrieval_service.py. */
+const HALF_LIFE_BY_TYPE: ReadonlyMap<string, number> = new Map([
+  ['decision', 30],
+  ['stable-fact', 30],
+  ['procedure', 7],
+  ['problem-fix', 4],
+])
+
+/** Half-life for memories with no explicit value and no known type; mirrors the server fallback. */
+const FALLBACK_HALF_LIFE_DAYS = 30
+
+/** Map memory type to a default half-life in days. Unknown or missing types use the fallback. */
 export function deriveHalfLifeDays(type: string): number {
-  if (type === 'decision' || type === 'stable-fact') return 30
-  if (type === 'procedure') return 7
-  if (type === 'problem-fix') return 4
-  return 30
+  return HALF_LIFE_BY_TYPE.get(type) ?? FALLBACK_HALF_LIFE_DAYS
+}
+
+/**
+ * Epoch milliseconds for an ISO-8601 timestamp, or `undefined` when unusable.
+ * A timestamp with a time but no zone is read as UTC, as the backend writes them.
+ */
+export function parseTimestampMs(value: string | null | undefined): number | undefined {
+  if (!value) return undefined
+  const hasZone = /(?:z|[+-]\d{2}:?\d{2})$/i.test(value)
+  const normalized = value.includes('T') && !hasZone ? `${value}Z` : value
+  const ms = Date.parse(normalized)
+  return Number.isFinite(ms) ? ms : undefined
 }
 
 /**
@@ -14,6 +42,7 @@ export function deriveHalfLifeDays(type: string): number {
  * ageDays = max(0, (nowMs - createdAtMs) / 86400000)
  * recency = 0.5 ** (ageDays / halfLifeDays)
  * if ttlExpiresAt is in the past → recency *= 0.25
+ * no finite createdAtMs → 0.5
  */
 export function computeRecencyScore(
   nowMs: number,
@@ -21,34 +50,83 @@ export function computeRecencyScore(
   halfLifeDays: number,
   ttlExpiresAtMs: number | undefined,
 ): number {
-  if (!createdAtMs) return 0.5
-  const ageDays = Math.max(0, (nowMs - createdAtMs) / 86_400_000)
+  if (createdAtMs === undefined || !Number.isFinite(createdAtMs)) return NEUTRAL_RECENCY
+  const ageDays = Math.max(0, (nowMs - createdAtMs) / MS_PER_DAY)
   const decay = 0.5 ** (ageDays / halfLifeDays)
-  const ttlExpired = !!ttlExpiresAtMs && nowMs > ttlExpiresAtMs
-  return ttlExpired ? decay * 0.25 : decay
+  const ttlExpired = ttlExpiresAtMs !== undefined && nowMs > ttlExpiresAtMs
+  return ttlExpired ? decay * EXPIRED_TTL_FACTOR : decay
 }
 
-/** Return values ready for display on the detail page. */
+/** Return values ready for display on the detail page and the worklist age strip. */
 export type DecayDisplay = {
   halfLifeDays: number
+  halfLifeSource: HalfLifeSource
   ageDays: number
+  hasCreatedAt: boolean
   recency: number
   neverVisited: boolean
+  ttlExpired: boolean
 }
 
-export function computeDecayDisplay(
+/**
+ * Half-life in the server's order: the server's effective value when present, then an explicit
+ * positive value, then the memory type, then the fallback.
+ */
+function resolveHalfLife(
   freshness: FreshnessSummary | undefined,
-  nowMs = Date.now(),
-): DecayDisplay {
-  if (!freshness) {
-    return { halfLifeDays: 30, ageDays: 0, recency: 0.5, neverVisited: true }
+  type: string | undefined,
+): { days: number; source: HalfLifeSource } {
+  const effective = freshness?.effective_half_life_days
+  if (typeof effective === 'number' && Number.isFinite(effective) && effective > 0) {
+    return { days: effective, source: freshness?.half_life_source ?? 'type' }
   }
 
-  const halfLifeDays = freshness.decay_half_life_days ?? deriveHalfLifeDays('stable-fact')
-  const createdAtMs = freshness.created_at ? new Date(freshness.created_at).getTime() : undefined
-  const ageDays = createdAtMs !== undefined ? Math.max(0, (nowMs - createdAtMs) / 86_400_000) : 0
-  const ttlMs = freshness.ttl_expires_at ? new Date(freshness.ttl_expires_at).getTime() : undefined
-  const recency = computeRecencyScore(nowMs, createdAtMs, halfLifeDays, ttlMs)
+  const explicit = freshness?.decay_half_life_days
+  if (typeof explicit === 'number' && Number.isFinite(explicit) && explicit > 0) {
+    return { days: explicit, source: 'explicit' }
+  }
 
-  return { halfLifeDays, ageDays, recency, neverVisited: freshness.never_visited }
+  if (type !== undefined && HALF_LIFE_BY_TYPE.has(type)) {
+    return { days: deriveHalfLifeDays(type), source: 'type' }
+  }
+  return { days: FALLBACK_HALF_LIFE_DAYS, source: 'fallback' }
+}
+
+/**
+ * Decay values for one memory. `type` is `metadata.type` (or `memory_type`) and is only used when
+ * no explicit or server-provided half-life exists. A server `recency_score` wins over the local formula.
+ */
+export function computeDecayDisplay(
+  freshness: FreshnessSummary | undefined,
+  type: string | undefined,
+  nowMs = Date.now(),
+): DecayDisplay {
+  const halfLife = resolveHalfLife(freshness, type)
+  const createdAtMs = parseTimestampMs(freshness?.created_at)
+  const ttlExpiresAtMs = parseTimestampMs(freshness?.ttl_expires_at)
+  const ageDays = createdAtMs === undefined ? 0 : Math.max(0, (nowMs - createdAtMs) / MS_PER_DAY)
+  const serverRecency = freshness?.recency_score
+  const recency =
+    typeof serverRecency === 'number' && Number.isFinite(serverRecency)
+      ? serverRecency
+      : computeRecencyScore(nowMs, createdAtMs, halfLife.days, ttlExpiresAtMs)
+
+  return {
+    halfLifeDays: halfLife.days,
+    halfLifeSource: halfLife.source,
+    ageDays,
+    hasCreatedAt: createdAtMs !== undefined,
+    recency,
+    neverVisited: freshness?.never_visited ?? true,
+    ttlExpired: ttlExpiresAtMs !== undefined && nowMs > ttlExpiresAtMs,
+  }
+}
+
+/** One line of text for a decay value, used as the age strip's text equivalent. */
+export function describeDecay(decay: DecayDisplay): string {
+  const age = decay.hasCreatedAt ? `age ${decay.ageDays.toFixed(1)} d` : 'age unknown'
+  const halfLife = `half-life ${decay.halfLifeDays} d (${decay.halfLifeSource})`
+  const recency = `recency ${decay.recency.toFixed(2)}`
+  const ttl = decay.ttlExpired ? ' · TTL passed' : ''
+  return `${age} · ${halfLife} · ${recency}${ttl}`
 }

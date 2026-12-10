@@ -38,7 +38,14 @@ from api_models import (
     VisitReason,
 )
 
-from services.admin_service import ADMIN_IMPERSONATOR, AdminService
+from services.admin_service import (
+    ADMIN_IMPERSONATOR,
+    _PROJECT_DIRECTORY_TTL_SECONDS,
+    AdminService,
+    _has_usable_type,
+    _ProjectDirectoryCache,
+)
+from services.project_names import InMemoryProjectAliasStore, build_project_directory
 from services.visit_store import VisitAggregates, VisitEvent, VisitStore
 
 
@@ -555,7 +562,9 @@ def test_admin_service_list_exposes_separate_popularity_and_freshness_blocks():
     assert "score" not in popularity_fields
     assert "score" not in freshness_fields
     assert "recency_score" not in popularity_fields
-    assert "recency_score" not in freshness_fields
+    # ``recency_score`` is a freshness input by contract (the server's
+    # retrieval formula), not a popularity field.
+    assert "recency_score" in freshness_fields
 
 
 # ---------------------------------------------------------------------------
@@ -1198,3 +1207,519 @@ def test_admin_service_health_payload_includes_visit_db_path():
     finally:
         if os.path.exists(db_path):
             os.unlink(db_path)
+
+
+# ---------------------------------------------------------------------------
+# Worklist: list filters, sort, freshness decay fields, summary, keep
+# ---------------------------------------------------------------------------
+
+
+def _iso_days_ago(days: float) -> str:
+    """Return the UTC ISO timestamp *days* before now (fixture clock)."""
+    from datetime import datetime, timedelta, timezone
+
+    return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+
+
+class _CorpusMemory(_FakeMemory):
+    """Memory double whose unscoped ``get_all()`` returns the whole corpus.
+
+    ``update`` merges metadata like mem0 does, so keep/pin writes that send
+    one key must leave the other keys in place.
+    """
+
+    def get_all(self, *, user_id=None, agent_id=None, run_id=None):
+        if user_id is None and agent_id is None and run_id is None:
+            return list(self.records.values())
+        return super().get_all(user_id=user_id, agent_id=agent_id, run_id=run_id)
+
+    def update(self, memory_id, data, metadata=None):
+        record = self.records.get(memory_id)
+        if record is None:
+            return None
+        record["memory"] = data
+        if metadata is not None:
+            record["metadata"] = {**record.get("metadata", {}), **metadata}
+        self.updates.append({"memory_id": memory_id, "data": data, "metadata": metadata})
+        return record
+
+
+def _corpus_records() -> dict[str, dict[str, Any]]:
+    """Eight memories covering every worklist queue.
+
+    a: decision, 3h old, text "Ship it"          -> recent_24h, duplicate with b
+    b: untyped, 3d old, text "ship   IT"         -> recent_7d, duplicate with a
+    c: procedure, 100d old                       -> stale (7-day half-life)
+    d: untyped, 200d old                         -> stale (30-day fallback)
+    e: procedure 150d old, explicit 3650d, pending -> kept, not stale
+    f: type "  ", no created_at                  -> untyped, neutral recency
+    g, h: empty text, untyped                    -> never duplicates
+    """
+    return {
+        "a": {"id": "a", "memory": "Ship it", "metadata": {
+            "type": "decision", "created_at": _iso_days_ago(0.125)}},
+        "b": {"id": "b", "memory": "ship   IT", "metadata": {
+            "created_at": _iso_days_ago(3)}},
+        "c": {"id": "c", "memory": "old procedure", "metadata": {
+            "type": "procedure", "created_at": _iso_days_ago(100)}},
+        "d": {"id": "d", "memory": "old untyped", "metadata": {
+            "created_at": _iso_days_ago(200)}},
+        "e": {"id": "e", "memory": "explicit keep", "metadata": {
+            "type": "procedure", "decay_half_life_days": 3650,
+            "created_at": _iso_days_ago(150), "pinned": "pending"}},
+        "f": {"id": "f", "memory": "blank type", "metadata": {"type": "  "}},
+        "g": {"id": "g", "memory": "", "metadata": {}},
+        "h": {"id": "h", "memory": "", "metadata": {}},
+    }
+
+
+def _corpus_service_and_memory() -> tuple[AdminService, _CorpusMemory]:
+    memory = _CorpusMemory()
+    memory.records = _corpus_records()
+    return _make_admin_service(), memory
+
+
+def _ids(page: dict[str, Any]) -> list[str]:
+    return [item["memory_id"] for item in page["items"]]
+
+
+def _freshness(item: dict[str, Any]) -> dict[str, Any]:
+    """Return an item's freshness block as a plain dict."""
+    freshness = item["freshness"]
+    return freshness.model_dump() if hasattr(freshness, "model_dump") else freshness
+
+
+def test_list_type_missing_keeps_untyped_rows_before_paging():
+    service, memory = _corpus_service_and_memory()
+    page = service.list_memories(
+        memory, page=1, page_size=2, type_missing=True
+    )
+    assert page["total_items"] == 5
+    assert page["total_pages"] == 3
+    assert len(page["items"]) == 2
+    tail = service.list_memories(memory, page=3, page_size=2, type_missing=True)
+    assert len(_ids(tail)) == 1
+    assert set(_ids(page)) | set(_ids(tail)) <= {"b", "d", "f", "g", "h"}
+
+
+def test_list_recent_keeps_rows_created_inside_the_window():
+    service, memory = _corpus_service_and_memory()
+    last_day = service.list_memories(memory, page=1, page_size=20, recent="24h")
+    assert _ids(last_day) == ["a"]
+    last_week = service.list_memories(
+        memory, page=1, page_size=20, recent="7d", sort="created_asc"
+    )
+    assert _ids(last_week) == ["b", "a"]
+
+
+def test_list_stale_keeps_rows_below_retrieval_recency_threshold():
+    service, memory = _corpus_service_and_memory()
+    page = service.list_memories(memory, page=1, page_size=20, stale=True)
+    assert sorted(_ids(page)) == ["c", "d"]
+    assert page["total_items"] == 2
+
+
+def test_list_duplicate_counts_whole_corpus_before_other_filters():
+    service, memory = _corpus_service_and_memory()
+    page = service.list_memories(memory, page=1, page_size=20, duplicate=True)
+    assert sorted(_ids(page)) == ["a", "b"]
+    # The duplicate partner (b) is untyped, yet a still counts as duplicate.
+    typed = service.list_memories(
+        memory, page=1, page_size=20, type="decision", duplicate=True
+    )
+    assert _ids(typed) == ["a"]
+
+
+def test_list_duplicate_ignores_blank_content():
+    service, memory = _corpus_service_and_memory()
+    page = service.list_memories(memory, page=1, page_size=20, duplicate=True)
+    assert "g" not in _ids(page) and "h" not in _ids(page)
+
+
+def test_list_combined_worklist_filters_intersect():
+    service, memory = _corpus_service_and_memory()
+    both = service.list_memories(
+        memory, page=1, page_size=20, type_missing=True, stale=True
+    )
+    assert _ids(both) == ["d"]
+    none = service.list_memories(
+        memory, page=1, page_size=20, stale=True, pinned="pending"
+    )
+    assert none["total_items"] == 0 and none["total_pages"] == 0
+
+
+def test_list_sort_created_desc_and_asc_put_undated_last():
+    service, memory = _corpus_service_and_memory()
+    newest_first = _ids(service.list_memories(
+        memory, page=1, page_size=20, sort="created_desc"))
+    oldest_first = _ids(service.list_memories(
+        memory, page=1, page_size=20, sort="created_asc"))
+    assert newest_first == ["a", "b", "c", "e", "d", "f", "g", "h"]
+    assert oldest_first == ["d", "e", "c", "b", "a", "f", "g", "h"]
+
+
+def test_list_sort_recency_asc_puts_most_stale_first():
+    service, memory = _corpus_service_and_memory()
+    page = service.list_memories(memory, page=1, page_size=20, sort="recency_asc")
+    scores = [_freshness(item)["recency_score"] for item in page["items"]]
+    assert scores == sorted(scores)
+    assert _ids(page)[:2] == ["c", "d"]
+
+
+def test_list_without_sort_keeps_store_order():
+    service, memory = _corpus_service_and_memory()
+    page = service.list_memories(memory, page=1, page_size=20)
+    assert _ids(page) == list(_corpus_records())
+
+
+@pytest.mark.parametrize(
+    ("param", "summary_key"),
+    [
+        ({"type_missing": True}, "untyped"),
+        ({"stale": True}, "stale"),
+        ({"duplicate": True}, "duplicates"),
+        ({"pinned": "pending"}, "pending"),
+        ({"recent": "24h"}, "recent_24h"),
+        ({"recent": "7d"}, "recent_7d"),
+    ],
+)
+def test_worklist_summary_counts_equal_matching_list_totals(param, summary_key):
+    service, memory = _corpus_service_and_memory()
+    summary = service.worklist_summary(memory)
+    listed = service.list_memories(memory, page=1, page_size=1, **param)
+    assert listed["total_items"] == summary[summary_key]
+
+
+def test_worklist_summary_numbers_for_fixture_corpus():
+    service, memory = _corpus_service_and_memory()
+    assert service.worklist_summary(memory) == {
+        "total": 8,
+        "pending": 1,
+        "untyped": 5,
+        "stale": 2,
+        "duplicates": 2,
+        "recent_24h": 1,
+        "recent_7d": 2,
+    }
+
+
+def test_worklist_summary_reads_postgres_fallback_when_mem0_is_empty():
+    class _EmptyGetAll(_CorpusMemory):
+        def get_all(self, *, user_id=None, agent_id=None, run_id=None):
+            return []
+
+    memory = _EmptyGetAll()
+    service = _make_admin_service()
+    service._postgres_fallback_query = MagicMock(return_value=[
+        ("pg-1", {"data": "Same  text", "type": "decision",
+                  "created_at": _iso_days_ago(1), "user_id": "u"}),
+        ("pg-2", {"data": "same text", "user_id": "u",
+                  "created_at": _iso_days_ago(300), "pinned": "pending"}),
+        ("pg-3", {"data": "unique", "type": "stable-fact",
+                  "created_at": _iso_days_ago(0.1), "user_id": "u"}),
+    ])
+    assert service.worklist_summary(memory) == {
+        "total": 3,
+        "pending": 1,
+        "untyped": 1,
+        "stale": 1,
+        "duplicates": 2,
+        "recent_24h": 1,
+        "recent_7d": 2,
+    }
+
+
+@pytest.mark.parametrize(
+    ("metadata", "usable"),
+    [
+        ({"type": "decision"}, True),
+        ({"memory_type": "stable-fact"}, True),
+        ({"type": "", "memory_type": "procedure"}, True),
+        ({"type": "  ", "memory_type": "procedure"}, False),
+        ({"memory_type": 3}, False),
+        ({}, False),
+        (None, False),
+    ],
+)
+def test_has_usable_type_reads_type_then_memory_type_like_retrieval(metadata, usable):
+    assert _has_usable_type(metadata) is usable
+
+
+def test_memory_type_field_moves_row_out_of_untyped_and_into_type_filter():
+    service, memory = _corpus_service_and_memory()
+    memory.records["i"] = {"id": "i", "memory": "legacy label", "metadata": {
+        "memory_type": "stable-fact", "created_at": _iso_days_ago(1)}}
+    summary = service.worklist_summary(memory)
+    assert summary["untyped"] == 5
+    assert "i" not in _ids(
+        service.list_memories(memory, page=1, page_size=20, type_missing=True)
+    )
+    assert _ids(service.list_memories(memory, page=1, page_size=20, type="stable-fact")) == ["i"]
+
+
+def test_list_freshness_reports_recency_and_effective_half_life():
+    service, memory = _corpus_service_and_memory()
+    items = {
+        item["memory_id"]: _freshness(item)
+        for item in service.list_memories(memory, page=1, page_size=20)["items"]
+    }
+    # decision: 30-day type default, 0.125 days old.
+    assert items["a"]["effective_half_life_days"] == 30.0
+    assert items["a"]["half_life_source"] == "type"
+    assert items["a"]["recency_score"] == pytest.approx(0.5 ** (0.125 / 30), rel=1e-3)
+    # procedure, 100 days old: 7-day type default, stale.
+    assert items["c"]["effective_half_life_days"] == 7.0
+    assert items["c"]["half_life_source"] == "type"
+    assert items["c"]["recency_score"] == pytest.approx(0.5 ** (100 / 7), abs=1e-6)
+    # untyped: 30-day fallback.
+    assert items["d"]["effective_half_life_days"] == 30.0
+    assert items["d"]["half_life_source"] == "fallback"
+    # explicit 3650 wins over the procedure default and stays explicit.
+    assert items["e"]["decay_half_life_days"] == 3650.0
+    assert items["e"]["effective_half_life_days"] == 3650.0
+    assert items["e"]["half_life_source"] == "explicit"
+    assert items["e"]["recency_score"] == pytest.approx(0.5 ** (150 / 3650), rel=1e-3)
+    # no created_at: neutral recency, blank type falls back.
+    assert items["f"]["recency_score"] == 0.5
+    assert items["f"]["created_at"] is None
+    assert items["f"]["half_life_source"] == "fallback"
+
+
+@pytest.mark.parametrize(
+    ("explicit", "expected"),
+    [(0.5, 0.5), (2.5, 2.5), (14, 14.0)],
+)
+def test_explicit_positive_float_half_life_is_honoured(explicit, expected):
+    service = _make_admin_service()
+    memory = _CorpusMemory()
+    memory.records = {"x": {"id": "x", "memory": "float life", "metadata": {
+        "type": "procedure", "decay_half_life_days": explicit,
+        "created_at": _iso_days_ago(1)}}}
+    freshness = _freshness(service.list_memories(memory, page=1, page_size=5)["items"][0])
+    assert freshness["decay_half_life_days"] == expected
+    assert freshness["effective_half_life_days"] == expected
+    assert freshness["half_life_source"] == "explicit"
+
+
+@pytest.mark.parametrize("invalid", [0, -3, 0.0, True, "5", None])
+def test_invalid_explicit_half_life_falls_back_to_type(invalid):
+    service = _make_admin_service()
+    memory = _CorpusMemory()
+    memory.records = {"x": {"id": "x", "memory": "bad life", "metadata": {
+        "type": "procedure", "decay_half_life_days": invalid,
+        "created_at": _iso_days_ago(1)}}}
+    freshness = _freshness(service.list_memories(memory, page=1, page_size=5)["items"][0])
+    assert freshness["decay_half_life_days"] is None
+    assert freshness["effective_half_life_days"] == 7.0
+    assert freshness["half_life_source"] == "type"
+
+
+def test_expired_ttl_quarters_recency_in_freshness():
+    service = _make_admin_service()
+    memory = _CorpusMemory()
+    memory.records = {"x": {"id": "x", "memory": "expired", "metadata": {
+        "type": "decision", "created_at": _iso_days_ago(1),
+        "ttl_expires_at": _iso_days_ago(1)}}}
+    freshness = _freshness(service.list_memories(memory, page=1, page_size=5)["items"][0])
+    assert freshness["recency_score"] == pytest.approx(0.25 * 0.5 ** (1 / 30), rel=1e-3)
+
+
+def test_keep_memory_merges_decay_and_preserves_pin_and_text():
+    service, memory = _corpus_service_and_memory()
+    memory.records["c"]["metadata"]["pinned"] = True
+    detail = service.keep_memory(memory, "c")
+    assert detail["metadata"]["decay_half_life_days"] == 3650
+    assert detail["metadata"]["type"] == "procedure"
+    assert detail["metadata"]["impersonated_by"] == ADMIN_IMPERSONATOR
+    assert detail["pinned"] is True
+    assert detail["content"] == "old procedure"
+    freshness = detail["freshness"].model_dump()
+    assert freshness["half_life_source"] == "explicit"
+    assert freshness["recency_score"] == pytest.approx(0.5 ** (100 / 3650), rel=1e-3)
+    assert memory.updates[-1]["metadata"] == {
+        "decay_half_life_days": 3650.0,
+        "impersonated_by": ADMIN_IMPERSONATOR,
+    }
+
+
+def test_keep_memory_keeps_pending_pin_state():
+    service, memory = _corpus_service_and_memory()
+    detail = service.keep_memory(memory, "e")
+    assert detail["pinned"] == "pending"
+    assert detail["metadata"]["decay_half_life_days"] == 3650
+
+
+def test_keep_memory_unknown_id_raises_not_found():
+    from services.admin_service import AdminMemoryNotFoundError
+
+    service, memory = _corpus_service_and_memory()
+    with pytest.raises(AdminMemoryNotFoundError):
+        service.keep_memory(memory, "missing")
+    assert memory.updates == []
+
+
+# ---------------------------------------------------------------------------
+# Detail freshness reads created_at from the same source as the list
+# ---------------------------------------------------------------------------
+
+
+def test_admin_service_detail_created_at_reads_top_level_payload_field():
+    """Regression: mem0 ``get`` keeps ``created_at`` top-level, not in metadata.
+
+    The detail used to read only ``metadata`` and the anchor, so its freshness
+    created_at was null and the CMS showed no age.
+    """
+    service = _make_admin_service()
+    memory = _FakeMemory()
+    memory.records["mem-dated"] = {
+        "id": "mem-dated",
+        "memory": "dated memory",
+        "user_id": "alice:project:55beee9bb38d",
+        "created_at": "2026-06-01T12:00:00+00:00",
+        "metadata": {"type": "note"},
+    }
+
+    detail = service.get_memory(memory, "mem-dated")
+
+    assert detail["freshness"].created_at == "2026-06-01T12:00:00+00:00"
+
+
+def test_admin_service_detail_and_list_report_same_created_at_for_fallback_row():
+    """A PostgreSQL fallback row shows the same created_at in list and detail."""
+    service = _make_admin_service()
+    payload = {
+        "data": "fallback memory",
+        "user_id": "alice",
+        "created_at": "2026-06-02T08:30:00+00:00",
+    }
+    service._postgres_fallback_query = MagicMock(
+        return_value=[("row-dated", payload)]
+    )
+    listing = service.list_memories(_FakeMemory(), page=1, page_size=20)
+    list_item = listing["items"][0]
+
+    detail_memory = _FakeMemory()
+    detail_memory.records["row-dated"] = {
+        "id": "row-dated",
+        "memory": "fallback memory",
+        "user_id": "alice",
+        "created_at": payload["created_at"],
+        "metadata": {},
+    }
+    detail = service.get_memory(detail_memory, "row-dated")
+
+    assert list_item["freshness"].created_at == "2026-06-02T08:30:00+00:00"
+    assert detail["freshness"].created_at == list_item["freshness"].created_at
+
+
+def test_project_directory_cache_expires_after_ttl():
+    now = [100.0]
+    cache = _ProjectDirectoryCache(clock=lambda: now[0])
+    directory = build_project_directory([], {})
+    cache.put(directory, cache.generation)
+    now[0] = 100.0 + _PROJECT_DIRECTORY_TTL_SECONDS - 1
+    assert cache.get() is directory
+    now[0] = 100.0 + _PROJECT_DIRECTORY_TTL_SECONDS
+    assert cache.get() is None
+
+
+def test_project_directory_cache_rejects_load_started_before_invalidate():
+    cache = _ProjectDirectoryCache()
+    generation = cache.generation
+    cache.invalidate()
+    cache.put(build_project_directory([], {}), generation)
+    assert cache.get() is None
+
+
+class _CountingCorpusMemory(_CorpusMemory):
+    """Corpus double that counts unscoped corpus reads (one per directory load)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.corpus_reads = 0
+
+    def get_all(self, *, user_id=None, agent_id=None, run_id=None):
+        if user_id is None and agent_id is None and run_id is None:
+            self.corpus_reads += 1
+        return super().get_all(user_id=user_id, agent_id=agent_id, run_id=run_id)
+
+
+_PROJECT_HASH = "abcdef012345"
+
+
+def _project_corpus_service() -> tuple[AdminService, _CountingCorpusMemory]:
+    memory = _CountingCorpusMemory()
+    memory.records = {
+        "a": {"id": "a", "memory": "Ship it", "user_id": f"u1:project:{_PROJECT_HASH}",
+              "metadata": {"type": "decision", "created_at": _iso_days_ago(0.125)}},
+        "c": {"id": "c", "memory": "old procedure", "user_id": f"u1:project:{_PROJECT_HASH}",
+              "metadata": {"type": "procedure", "created_at": _iso_days_ago(100)}},
+        "h": {"id": "h", "memory": "", "metadata": {}},
+    }
+    service = AdminService(
+        visit_store=VisitStore(path=":memory:"),
+        project_alias_store=InMemoryProjectAliasStore(),
+    )
+    return service, memory
+
+
+def test_get_memory_reuses_project_directory_within_ttl():
+    service, memory = _project_corpus_service()
+    service.get_memory(memory, "a")
+    service.get_memory(memory, "c")
+    assert memory.corpus_reads == 1
+
+
+def test_alias_set_and_delete_refresh_cached_project_name():
+    service, memory = _project_corpus_service()
+    assert service.get_memory(memory, "a")["project"]["source"] != "alias"
+    service.set_project_alias(memory, _PROJECT_HASH, "Renamed")
+    renamed = service.get_memory(memory, "a")["project"]
+    assert (renamed["name"], renamed["source"]) == ("Renamed", "alias")
+    service.delete_project_alias(memory, _PROJECT_HASH)
+    assert service.get_memory(memory, "a")["project"]["source"] != "alias"
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        pytest.param(
+            lambda service, memory: service.keep_memory(memory, "c"), id="keep"
+        ),
+        pytest.param(
+            lambda service, memory: service.set_memory_pin(
+                memory, "c", "approve"
+            ),
+            id="pin",
+        ),
+        pytest.param(
+            lambda service, memory: service.update_memory(
+                memory,
+                "c",
+                AdminMemoryUpdateRequest(
+                    messages=[AdminMessage(role="user", content="old procedure")],
+                    metadata={"type": "procedure"},
+                ),
+            ),
+            id="update",
+        ),
+        pytest.param(
+            lambda service, memory: service.delete_memory(memory, "h"), id="delete"
+        ),
+    ],
+)
+def test_memory_writes_invalidate_cached_project_directory(write):
+    service, memory = _project_corpus_service()
+    service.get_memory(memory, "a")
+    assert memory.corpus_reads == 1
+    write(service, memory)
+    service.get_memory(memory, "a")
+    assert memory.corpus_reads == 2
+
+
+def test_list_memories_reads_corpus_fresh_not_from_detail_cache():
+    service, memory = _project_corpus_service()
+    service.get_memory(memory, "a")
+    reads_before = memory.corpus_reads
+    service.list_memories(memory, page=1, page_size=20)
+    assert memory.corpus_reads > reads_before
