@@ -1,14 +1,19 @@
 # Mem0 monitoring
 
-Two telemetry paths feed Grafana (http://localhost:3000):
+Three data sources feed Grafana (http://localhost:3000 by default; override with
+`GRAFANA_PORT`, for example 3001):
 
 | Path | Source | Store | Dashboards |
 | --- | --- | --- | --- |
 | Metrics | `mem0-server` `/metrics` | Prometheus | Overview, Retrieval Pipeline, Memory Operations |
-| Query events | `mem0-server` stdout (JSON lines) | Loki | **Query Misses**, **Hot Memories**, **Pinned** (pinned fetches only) |
-| Memory text (display only) | `public.mem0_memories` | Postgres (read-only role `grafana_ro`) | **Hot Memories** (*Top memories by hits*) |
+| Query/write events | `mem0-server` stdout (JSON lines) | Loki | **Query Misses**, **Hot Memories**, **Write Quality**, **Pinned** (pinned fetches only) |
+| Corpus state and memory text | `public.mem0_memories` | Postgres (read-only role `grafana_ro`) | **Decay**, **Write Quality** (corpus panels), **Pinned**, **Hot Memories** (*Top memories by hits*) |
 
-This guide covers the query-event path (Loki + Alloy) and the read-only Postgres lookup of memory text.
+This guide covers the event path (Loki + Alloy) and read-only Postgres corpus
+queries. Metrics show HTTP/operation activity; events show actual search/write
+traffic; Postgres shows the stored corpus, not what `/retrieve` returned. Idle
+traffic or CMS-only browsing can legitimately leave Loki panels empty even while
+metrics and corpus panels work.
 
 ## Pipeline
 
@@ -59,7 +64,7 @@ On Linux the Loki container runs as uid 10001; make the directory writable for i
 
 Grafana does not depend on Loki: the Prometheus-based dashboards start even if Loki fails to start. Only the Loki dashboards (Query Misses, Hot Memories) stay empty until Loki is healthy. Alloy waits for Loki to be healthy.
 
-The read-only Postgres role for the memory text is created automatically: `docker compose up -d` (and `start.sh`) also runs the one-shot service `grafana-pg-init` (see [Memory text](#memory-text-postgres-read-only)). No manual step is needed.
+The read-only Postgres role for the memory text is created automatically: `docker compose up -d` (and `start.sh`) also runs the one-shot service `grafana-pg-init` (see [Memory text](#memory-text-postgres-read-only)). Normally no manual step is needed; see the fresh-database recovery below if it times out.
 
 Dashboards (folder root): **Mem0 - Query Misses** (`mem0-query-misses`), **Mem0 - Hot Memories** (`mem0-hot-memories`) and **Mem0 - Write Quality** (`mem0-write-quality`, the `write_event` path: outcomes, empty extraction, duplicate skips, type mix, failures, writes per project), and **Mem0 - Pinned** (`mem0-pinned`: pinned memories in Postgres, pinned fetches in Loki). Every Mem0 dashboard has a "Mem0 dashboards" dropdown to jump between them.
 
@@ -81,7 +86,12 @@ The logs never contain memory text. The *Top memories by hits* table on Hot Memo
 
 **Role `grafana_ro`.** Defined in `postgres/create-grafana-ro.sql` (idempotent): `LOGIN`, no superuser/createdb/createrole/replication, `CONNECTION LIMIT 5`, `CONNECT` on the database, `USAGE` on schema `public`, and a column-level `SELECT (id, payload)` on `public.mem0_memories` only (no `vector` column, no `SELECT *`, no other table). It also sets `default_transaction_read_only = on` and `statement_timeout = 5s`. Writes to real tables are refused by the privileges even if a session turns read-only off (the session can still create temp tables).
 
-**Creation.** Postgres init scripts only run on an empty data dir, so the role is applied by the one-shot compose service `grafana-pg-init` (container `mem0-grafana-pg-init`, image `pgvector/pgvector:pg16`, `restart: "no"`). It starts after `postgres` and `mem0-server` are healthy, waits up to 5 minutes for `mem0-server` to create `public.mem0_memories` (fresh databases), applies the SQL and exits 0. On timeout it exits 1 with an error in `docker compose logs grafana-pg-init`. It re-runs harmlessly on every `docker compose up`. Grafana does **not** depend on it or on Postgres: if the role is missing or Postgres is down, Grafana and every other panel work; the table shows `memory_id` and `Hits` without a `memory` column and an error icon (`password authentication failed for user "grafana_ro"` or a connection error).
+**Creation.** Postgres init scripts only run on an empty data dir, so the role is applied by the one-shot compose service `grafana-pg-init` (container `mem0-grafana-pg-init`, image `pgvector/pgvector:pg16`, `restart: "no"`). It starts after `postgres` and `mem0-server` are healthy, waits up to 5 minutes for `mem0-server` to create `public.mem0_memories` (fresh databases), applies the SQL and exits 0. On timeout it exits 1 with an error in `docker compose logs grafana-pg-init`. It re-runs harmlessly on every `docker compose up`. Grafana does **not** depend on it or on Postgres: if the role is missing or Postgres is down, Grafana and non-Postgres panels still work, but corpus panels fail; the Hot Memories table shows `memory_id` and `Hits` without a `memory` column and an error icon (`password authentication failed for user "grafana_ro"` or a connection error).
+
+**Fresh-database recovery.** If initialization times out before the memory table
+exists, rerun `docker compose up grafana-pg-init` after the first memory has been
+saved and the table exists. Also rerun it after `POST /reset` recreates the table.
+This restores the read-only role/grants; it does not require restarting Grafana.
 
 Fallback (manual, same SQL): `./monitoring/postgres/create-grafana-ro.sh` (uses `docker exec mem0-postgres psql`; honours exported `POSTGRES_USER`, `POSTGRES_DB`, `GRAFANA_PG_PASSWORD` shell variables, not `.env`; prefer `docker compose up grafana-pg-init` when the password is in `.env`).
 
@@ -191,6 +201,11 @@ The Decay dashboard names projects from a static `names` VALUES list in its SQL.
 
 No data in the dashboards:
 
+- A datasource error is different from an empty result. Provisioned datasource UIDs
+  must match the dashboards: `Prometheus`, `loki`, `mem0-pg`. After changing datasource
+  provisioning, run `docker compose restart grafana`; ordinary idle/empty panels
+  do not need a restart. Dashboard JSON reloads automatically.
+
 1. Is the stack up? `docker compose ps loki alloy grafana` (loki must be `healthy`).
 2. Does the server emit events? `docker logs mem0-server 2>&1 | grep '^{"event":' | tail -3`. Each event must be a single line that **starts with `{"event":`** (compact separators, no leading timestamp or prefix). Wrapped or prefixed lines are dropped by Alloy. Run a search first; events only appear when queries happen. An older `mem0-server` image without the emitter prints none: rebuild (`docker compose up -d --build mem0-server`).
 3. Alloy: `docker compose logs alloy | tail -50`. Look for config errors, `permission denied` on `/var/run/docker.sock`, or push errors to `http://loki:3100`. After `mem0-server` is recreated, discovery can take up to about a minute to pick up the new container.
@@ -199,6 +214,24 @@ No data in the dashboards:
 6. Loki fails to start with `permission denied` on `/loki`: fix ownership of `data/loki` (see Start).
 7. Variables show only "All": no labelled events exist yet in the range, or the events have empty `project`/`agent_id`/`user_id` (those labels are omitted).
 8. Pinned Loki panels stay empty while approved pins exist: the `purpose` label is missing. `curl -s -u admin:admin 'localhost:3000/api/datasources/proxy/uid/loki/loki/api/v1/label/purpose/values'` should list `pinned` after a pinned fetch. Missing: Alloy runs a config without `purpose` (`docker compose up -d alloy`).
+
+Targeted panel checks (no generated traffic needed):
+
+- Memory Operations, *Error Rate (fraction of operations)*: both rate operands
+  aggregate by `operation` before division (calls also carry user/agent labels).
+  Check a historical range with known errors before calling an empty panel healthy.
+  Absent error series remain absent; zero calls can yield NaN/Inf, not a valid 0%.
+- Decay, *Decay curves by half-life*: this is a numeric XY reference plot, age
+  0–90 days, independent of the time picker. It is not a corpus time series.
+- Hot Memories, *Top memories by hits*: if A returns hits but the table is empty,
+  check transformations before Postgres grants. Loki's numeric field is `Value`;
+  the include-filter, field order and rename must all use it (renamed to `Hits`).
+
+Offline regression check (temporary dependencies, no server requests): install
+`@grafana/data@11.3.0 jsdom@25 rxjs@7.8.1` with `npm install --ignore-scripts --prefix /tmp/mem0-dashboard-check`,
+then run `NODE_PATH=/tmp/mem0-dashboard-check/node_modules node --test monitoring/tests/dashboard-regressions.cjs`
+from the repository root. The table check executes Grafana's transforms using only
+synthetic hits/text, including a deleted memory and a SQL-only cold row.
 
 Memory text missing in *Top memories by hits*:
 

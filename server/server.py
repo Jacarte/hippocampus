@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
-from mem0 import Memory
+from services.codex_memory import memory_from_config
 
 from api_models import (
     PROJECT_HASH_PATTERN,
@@ -61,7 +61,7 @@ logging.basicConfig(
 
 
 def create_app(
-    *, memory_factory: MemoryFactory = Memory.from_config, startup_enabled: bool = True
+    *, memory_factory: MemoryFactory = memory_from_config, startup_enabled: bool = True
 ) -> FastAPI:
     app = FastAPI(
         title="Mem0 REST API",
