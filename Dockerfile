@@ -38,7 +38,8 @@ COPY --from=builder /root/.local /root/.local
 RUN pip install --no-cache-dir psycopg[pool]
 
 COPY server/server.py .
-COPY server/api_models.py .
+COPY server/api_models*.py ./
+COPY server/routes_*.py ./
 COPY server/tests ./tests
 COPY server/services ./services
 

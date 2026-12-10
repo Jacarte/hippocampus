@@ -137,9 +137,22 @@ def test_listing_counts_memories_per_hash_sorted_by_count_desc() -> None:
         "name": "jacarte/hippocampus",
         "source": "derived",
         "count": 2,
+        "project_id": HIPPOCAMPUS_PROJECT_ID,
     }
     legacy_entry = next(entry for entry in listing if entry["hash"] == LEGACY_HASH)
-    assert (legacy_entry["name"], legacy_entry["source"]) == ("pi-agent (cwd)", "legacy")
+    assert legacy_entry["project_id"] is None
+
+
+def test_project_id_is_the_git_id_for_hashes_with_one_and_null_otherwise() -> None:
+    directory = build_project_directory(
+        _corpus(), aliases={HIPPOCAMPUS_HASH: "Hippo"}, legacy={}
+    )
+
+    assert directory.project_id(HIPPOCAMPUS_HASH) == HIPPOCAMPUS_PROJECT_ID
+    assert directory.project_id(OTHER_HASH) == OTHER_PROJECT_ID
+    assert directory.project_id(LEGACY_HASH) is None
+    assert directory.entry(HIPPOCAMPUS_HASH)["project_id"] == HIPPOCAMPUS_PROJECT_ID
+    assert directory.entry(LEGACY_HASH)["project_id"] is None
 
 
 def test_project_ref_is_none_for_non_project_scope() -> None:
@@ -379,7 +392,13 @@ def test_list_projects_sorted_by_count_with_sources() -> None:
 
     assert [(entry["hash"], entry["count"]) for entry in projects][0] == (HIPPOCAMPUS_HASH, 2)
     other = next(entry for entry in projects if entry["hash"] == OTHER_HASH)
-    assert other == {"hash": OTHER_HASH, "name": "Other repo", "source": "alias", "count": 1}
+    assert other == {
+        "hash": OTHER_HASH,
+        "name": "Other repo",
+        "source": "alias",
+        "count": 1,
+        "project_id": OTHER_PROJECT_ID,
+    }
     assert all(
         projects[index]["count"] >= projects[index + 1]["count"]
         for index in range(len(projects) - 1)
@@ -398,6 +417,7 @@ def test_set_and_delete_project_alias_round_trip() -> None:
         "name": "Hippocampus CMS",
         "source": "alias",
         "count": 2,
+        "project_id": HIPPOCAMPUS_PROJECT_ID,
     }
     detail = service.get_memory(memory, "m-hip-alice")
     assert detail["project"] == {
@@ -474,6 +494,7 @@ def test_admin_projects_route_lists_names_and_counts(project_client: TestClient)
         "name": "jacarte/hippocampus",
         "source": "derived",
         "count": 2,
+        "project_id": HIPPOCAMPUS_PROJECT_ID,
     }
 
 
@@ -492,6 +513,7 @@ def test_admin_put_project_sets_alias_and_validates_name(project_client: TestCli
         "name": "Hippo",
         "source": "alias",
         "count": 2,
+        "project_id": HIPPOCAMPUS_PROJECT_ID,
     }
     assert too_long.status_code == 422
     assert blank.status_code == 422

@@ -23,3 +23,31 @@ export function scopeLabel(scope: 'user' | 'agent' | 'run', scopeId: string): st
   const prefix = scope === 'user' ? 'u' : scope === 'agent' ? 'a' : 'r'
   return `${prefix}:${scopeId}`
 }
+
+const MS_PER_SECOND = 1_000
+const SECONDS_PER_MINUTE = 60
+const MINUTES_PER_HOUR = 60
+const HOURS_PER_DAY = 24
+const DAYS_PER_WEEK = 7
+const DAYS_PER_MONTH = 30
+const DAYS_PER_YEAR = 365
+
+/**
+ * Compact age of an ISO timestamp, such as `just now`, `42s ago`, `3d ago` or `2y ago`.
+ * Units run s, m, h, d, w, mo, y; anything under a second, or in the future, reads `just now`.
+ */
+export function formatRelativeAge(isoDate: string, now: number = Date.now()): string {
+  const elapsedMs = now - Date.parse(isoDate)
+  const seconds = Math.floor(elapsedMs / MS_PER_SECOND)
+  if (!Number.isFinite(seconds) || seconds < 1) return 'just now'
+  if (seconds < SECONDS_PER_MINUTE) return `${seconds}s ago`
+  const minutes = Math.floor(seconds / SECONDS_PER_MINUTE)
+  if (minutes < MINUTES_PER_HOUR) return `${minutes}m ago`
+  const hours = Math.floor(minutes / MINUTES_PER_HOUR)
+  if (hours < HOURS_PER_DAY) return `${hours}h ago`
+  const days = Math.floor(hours / HOURS_PER_DAY)
+  if (days < DAYS_PER_WEEK) return `${days}d ago`
+  if (days < DAYS_PER_MONTH) return `${Math.floor(days / DAYS_PER_WEEK)}w ago`
+  if (days < DAYS_PER_YEAR) return `${Math.floor(days / DAYS_PER_MONTH)}mo ago`
+  return `${Math.floor(days / DAYS_PER_YEAR)}y ago`
+}

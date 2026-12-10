@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { adminApi } from '../lib/api/admin.ts'
-import type { PinnedFilter, ScopeKind } from '../lib/api/types.ts'
+import type { PinnedFilter, ScopeKind, VisitedFilter } from '../lib/api/types.ts'
+import { NO_CREATED_WINDOW, type CreatedWindow } from '../lib/created-range.ts'
+import { DateRangeFilter } from './date-range-filter.tsx'
 import { ProjectFilter } from './project-filter.tsx'
 
 const MEMORY_TYPES = ['', 'stable-fact', 'decision', 'procedure', 'problem-fix'] as const
@@ -10,6 +12,13 @@ const PINNED_OPTIONS: ReadonlyArray<{ value: PinnedFilter | ''; label: string }>
   { value: '', label: 'All' },
   { value: 'pending', label: 'pending' },
   { value: 'true', label: 'pinned' },
+]
+
+/** Option values for the Visited select; empty string means both. */
+const VISITED_OPTIONS: ReadonlyArray<{ value: VisitedFilter | ''; label: string }> = [
+  { value: '', label: 'Both' },
+  { value: 'visited', label: 'Visited' },
+  { value: 'never', label: 'Never' },
 ]
 
 type FiltersPanelProps = {
@@ -22,10 +31,16 @@ type FiltersPanelProps = {
   onTypeChange: (type: string) => void
   onProjectChange: (project: string) => void
   onPinnedChange: (pinned: PinnedFilter | undefined) => void
+  onVisitedChange?: (visited: VisitedFilter | undefined) => void
   type?: string
   /** Selected project hash; empty string means all projects. */
   project?: string
   pinned?: PinnedFilter
+  visited?: VisitedFilter
+  /** The created window in effect (local calendar days); empty strings mean open ends. */
+  createdFrom?: string
+  createdTo?: string
+  onCreatedChange?: (window: CreatedWindow) => void
 }
 
 const SCOPE_KEYS = ['user', 'agent', 'run'] as const
@@ -44,9 +59,14 @@ export function FiltersPanel({
   onTypeChange,
   onProjectChange,
   onPinnedChange,
+  onVisitedChange,
   type: propType,
   project: propProject,
   pinned,
+  visited,
+  createdFrom = '',
+  createdTo = '',
+  onCreatedChange,
 }: FiltersPanelProps) {
   const [search, setSearch] = useState(propQuery ?? '')
   // Adopt a query that changed outside this input (the shell search) during render, not in an effect.
@@ -62,6 +82,10 @@ export function FiltersPanel({
     setSyncedScope({ scope, scopeId })
     setScopeFilters(scopeInputValues(scope, scopeId))
   }
+  // The disclosure opens for a scope value from the URL or typed in it; closing it again stays the user's choice.
+  const scopeFilterActive = scopeId !== ''
+  const [moreOpen, setMoreOpen] = useState(scopeFilterActive)
+  if (scopeFilterActive && !moreOpen) setMoreOpen(true)
   const [suggestions, setSuggestions] = useState<Record<string, string[]>>({
     user: [],
     agent: [],
@@ -98,6 +122,10 @@ export function FiltersPanel({
     onPinnedChange(PINNED_OPTIONS.find((option) => option.value === value)?.value || undefined)
   }
 
+  const handleVisitedChange = (value: string) => {
+    onVisitedChange?.(VISITED_OPTIONS.find((option) => option.value === value)?.value || undefined)
+  }
+
   const handleScopeChange = (key: ScopeKind, value: string) => {
     setScopeFilters(scopeInputValues(key, value))
     debouncedCallback(() => onScopeChange(key, value))
@@ -110,8 +138,10 @@ export function FiltersPanel({
     onQueryChange('')
     onTypeChange('')
     onPinnedChange(undefined)
+    onVisitedChange?.(undefined)
     onScopeChange('user', '')
     onProjectChange('')
+    onCreatedChange?.(NO_CREATED_WINDOW)
   }
 
   return (
@@ -146,28 +176,44 @@ export function FiltersPanel({
           ))}
         </select>
       </label>
-      {SCOPE_KEYS.map((key) => (
-        <label key={key} className="filter-field">
-          <span className="field-label">{key.charAt(0).toUpperCase() + key.slice(1)}</span>
-          <input
-            type="text"
-            className="control-input"
-            placeholder="e.g. alice"
-            value={scopeFilters[key]}
-            onChange={(e) => handleScopeChange(key, e.target.value)}
-            list={`filter-suggestions-${key}`}
-          />
-          <datalist id={`filter-suggestions-${key}`}>
-            {suggestions[key].map((item) => (
-              <option key={item} value={item} />
-            ))}
-          </datalist>
-        </label>
-      ))}
+      <label className="filter-field filter-field--visited" title="Visited = opened, edited or copied in the CMS">
+        <span className="field-label">Visited</span>
+        <select className="control-select" value={visited ?? ''} onChange={(e) => handleVisitedChange(e.target.value)}>
+          {VISITED_OPTIONS.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+      </label>
       <ProjectFilter value={propProject ?? ''} onChange={onProjectChange} />
+      <DateRangeFilter from={createdFrom} to={createdTo} onChange={(window) => onCreatedChange?.(window)} />
       <button type="button" className="button-text filter-clear" onClick={handleClear}>
         Clear filters
       </button>
+      <details className="filter-more" open={moreOpen} onToggle={(event) => setMoreOpen(event.currentTarget.open)}>
+        <summary>More filters</summary>
+        <div className="filter-more-fields">
+          {SCOPE_KEYS.map((key) => (
+            <label key={key} className="filter-field">
+              <span className="field-label">{key.charAt(0).toUpperCase() + key.slice(1)}</span>
+              <input
+                type="text"
+                className="control-input"
+                placeholder="e.g. alice"
+                value={scopeFilters[key]}
+                onChange={(e) => handleScopeChange(key, e.target.value)}
+                list={`filter-suggestions-${key}`}
+              />
+              <datalist id={`filter-suggestions-${key}`}>
+                {suggestions[key].map((item) => (
+                  <option key={item} value={item} />
+                ))}
+              </datalist>
+            </label>
+          ))}
+        </div>
+      </details>
     </section>
   )
 }

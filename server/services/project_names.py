@@ -195,6 +195,7 @@ class ProjectDirectory:
 
     aliases: dict[str, str] = field(default_factory=dict)
     derived: dict[str, str] = field(default_factory=dict)
+    project_ids: dict[str, str] = field(default_factory=dict)
     legacy: dict[str, str] = field(default_factory=dict)
     counts: Counter[str] = field(default_factory=Counter)
 
@@ -216,8 +217,12 @@ class ProjectDirectory:
         resolved = self.resolve(project_hash)
         return {"hash": project_hash, "name": resolved.name, "source": resolved.source}
 
+    def project_id(self, project_hash: str) -> str | None:
+        """Return the git ``project_id`` seen in the corpus for *project_hash*, or ``None``."""
+        return self.project_ids.get(project_hash)
+
     def listing(self) -> list[dict[str, Any]]:
-        """Return ``{hash, name, source, count}`` per project, most memories first."""
+        """Return ``{hash, name, source, count, project_id}`` per project, most memories first."""
         entries = []
         for project_hash, count in self.counts.items():
             resolved = self.resolve(project_hash)
@@ -226,18 +231,20 @@ class ProjectDirectory:
                 "name": resolved.name,
                 "source": resolved.source,
                 "count": count,
+                "project_id": self.project_id(project_hash),
             })
         entries.sort(key=lambda entry: (-entry["count"], entry["hash"]))
         return entries
 
     def entry(self, project_hash: str) -> dict[str, Any]:
-        """Return ``{hash, name, source, count}`` for one hash (count 0 if unseen)."""
+        """Return ``{hash, name, source, count, project_id}`` for one hash (count 0 if unseen)."""
         resolved = self.resolve(project_hash)
         return {
             "hash": project_hash,
             "name": resolved.name,
             "source": resolved.source,
             "count": self.counts.get(project_hash, 0),
+            "project_id": self.project_id(project_hash),
         }
 
 
@@ -255,6 +262,7 @@ def build_project_directory(
         legacy: Legacy name map; defaults to the shipped file.
     """
     derived: dict[str, str] = {}
+    project_ids: dict[str, str] = {}
     counts: Counter[str] = Counter()
     for record in records:
         if not isinstance(record, dict):
@@ -264,10 +272,13 @@ def build_project_directory(
             counts[project_hash] += 1
         project_id = project_id_of_record(record)
         if project_id is not None:
-            derived.setdefault(project_id_hash(project_id), display_name_for_project_id(project_id))
+            project_hash = project_id_hash(project_id)
+            derived.setdefault(project_hash, display_name_for_project_id(project_id))
+            project_ids.setdefault(project_hash, project_id)
     return ProjectDirectory(
         aliases=dict(aliases),
         derived=derived,
+        project_ids=project_ids,
         legacy=load_legacy_project_names() if legacy is None else dict(legacy),
         counts=counts,
     )

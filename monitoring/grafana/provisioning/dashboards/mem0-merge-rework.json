@@ -1,0 +1,1023 @@
+{
+  "title": "Mem0 — Merge and rework",
+  "uid": "mem0-merge-rework",
+  "version": 1,
+  "schemaVersion": 39,
+  "refresh": "5m",
+  "editable": true,
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "timepicker": {},
+  "tags": [
+    "mem0",
+    "merge",
+    "rework",
+    "postgres",
+    "loki"
+  ],
+  "links": [
+    {
+      "type": "dashboards",
+      "title": "Mem0 dashboards",
+      "tags": [
+        "mem0"
+      ],
+      "asDropdown": true,
+      "includeVars": false,
+      "keepTime": true,
+      "icon": "external link",
+      "targetBlank": false,
+      "tooltip": "",
+      "url": ""
+    }
+  ],
+  "templating": {
+    "list": []
+  },
+  "annotations": {
+    "list": []
+  },
+  "panels": [
+    {
+      "type": "text",
+      "title": "How to read this dashboard",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 13
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "### How to read this dashboard\n**What this dashboard answers:** what the rework runs (LLM consolidation proposals) and the project merges (move, copy and merge of memories between projects) are doing, what the admin does with the proposals, and whether anything failed.\n\n* **Rework runs and proposals** are rows in `public.mem0_rework_runs` and `public.mem0_rework_proposals` (Postgres, datasource *Mem0 Postgres (read-only)*, role `grafana_ro`). The role reads only non-text columns: ids, state, counts, action, status, confidence, timestamps. The proposed and old memory text is never shown here.\n* **Merge history** is `public.mem0_merge_manifests` (one row per merge, move or copy). Project names are the ones stored when the merge ran.\n* **Events** are single-line JSON `rework` and `project_merge` lines from `mem0-server` in Loki (datasource `loki`). They show when each step ran; their fields are read with `| json`.\n\n**Read the panels top to bottom.** The top row is the current state: runs in progress, the proposal backlog, and the acceptance numbers for the range. Then the runs table, the LLM call budget per run (300 calls is the cap), the proposal split by action and status, and the merge history. The Loki panels at the bottom show the event stream and any failed runs.\n\n**What to look for**\n- *Runs in progress* above 0 for a long time, or a run stuck at `running` with its `groups_done` no longer moving: the run thread died or the LLM is hanging.\n- *Oldest pending age* above 7 days: nobody reviews the proposals.\n- *Acceptance rate* near 0%: the proposals are not useful; near 100% with *Undos* rising: applied proposals are being reverted.\n- *LLM calls* at 300 for a run: the cap was hit, the rest of the groups were not processed.\n- Any row in *Rework run failures and failed group calls*: an LLM call failed or timed out, or a run failed.\n\n**Limits.** Postgres panels show the stored state, not the text an agent saw. Loki shows only events from the last 14 days. A timed-out or malformed LLM reply appears only as a `group_stored` event with `error=true`; the reason is stored on the proposal but not logged. Decisions are counted by the time they were created, so a proposal created before the range but applied inside it is not in the acceptance rate. Pending and running counts are current state and ignore the time range."
+      },
+      "id": 1
+    },
+    {
+      "type": "stat",
+      "title": "Rework runs running now",
+      "description": "Rework runs with `state = running` (the background thread is calling the LLM now).\n\n**Read:** number of runs executing right now. `queued` runs are not counted.\n\n**Look for:** 0 when idle; a run that stays `running` for many minutes with `groups_done` not moving = a hung LLM call (the server gives up after 60 s per call).\n\n**Example:** 1 = one run in progress; see the table below for its progress.",
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "mem0-pg"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "auto",
+        "orientation": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "mem0-pg"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT count(*) AS running FROM public.mem0_rework_runs WHERE state = 'running'"
+        }
+      ],
+      "id": 2
+    },
+    {
+      "type": "stat",
+      "title": "Pending proposals (backlog)",
+      "description": "Proposals with `status = pending`: waiting for an admin to apply or reject them. Current state, not limited to the time range.\n\n**Read:** size of the review queue.\n\n**Look for:** a number that keeps growing run after run; compare with *Oldest pending age*.\n\n**Example:** 37 pending = thirty-seven groups of memories waiting for a decision.",
+      "gridPos": {
+        "x": 4,
+        "y": 13,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "mem0-pg"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "auto",
+        "orientation": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "mem0-pg"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT count(*) AS pending FROM public.mem0_rework_proposals WHERE status = 'pending'"
+        }
+      ],
+      "id": 3
+    },
+    {
+      "type": "stat",
+      "title": "Oldest pending proposal (days)",
+      "description": "Age in days of the oldest pending proposal, from `created_at`. 0 = nothing pending. Current state, not limited to the time range.\n\n**Read:** how long the oldest suggestion has waited for review.\n\n**Look for:** above 7 days = the review queue is being ignored; check the *Pending proposals by run* table.\n\n**Example:** 9.5 = a proposal has waited nine and a half days.",
+      "gridPos": {
+        "x": 8,
+        "y": 13,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "mem0-pg"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "d",
+          "noValue": "0",
+          "decimals": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "auto",
+        "orientation": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "mem0-pg"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT COALESCE(extract(epoch FROM now() - min(created_at)) / 86400.0, 0) AS oldest_days FROM public.mem0_rework_proposals WHERE status = 'pending'"
+        }
+      ],
+      "id": 4
+    },
+    {
+      "type": "stat",
+      "title": "Acceptance rate (range)",
+      "description": "Proposals applied divided by proposals applied or rejected, counted by `created_at` in the range. Undone and error proposals are not in the ratio.\n\n**Read:** share of decided proposals that the admin applied.\n\n**Look for:** very low (below 20%) = the model proposes changes the admin does not want; very high with many *Undos* = applied changes are being reverted.\n\n**Example:** 12 applied and 3 rejected = 80%.",
+      "gridPos": {
+        "x": 12,
+        "y": 13,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "mem0-pg"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "no decisions"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "auto",
+        "orientation": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "mem0-pg"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT CASE WHEN count(*) FILTER (WHERE status IN ('applied', 'rejected')) = 0 THEN NULL ELSE count(*) FILTER (WHERE status = 'applied')::float8 / count(*) FILTER (WHERE status IN ('applied', 'rejected')) END AS acceptance_rate FROM public.mem0_rework_proposals WHERE $__timeFilter(created_at)"
+        }
+      ],
+      "id": 5
+    },
+    {
+      "type": "stat",
+      "title": "Average confidence (range)",
+      "description": "Mean `confidence` the model gave its proposals (0 to 1, shown as %), excluding error proposals, by `created_at` in the range.\n\n**Read:** how sure the model says it is.\n\n**Look for:** a high average with a low acceptance rate = the model is over-confident; compare the two stats side by side.\n\n**Example:** 85% = the model rated its proposals 0.85 on average.",
+      "gridPos": {
+        "x": 16,
+        "y": 13,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "mem0-pg"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "no proposals"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "auto",
+        "orientation": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "mem0-pg"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT avg(confidence) AS avg_confidence FROM public.mem0_rework_proposals WHERE status <> 'error' AND $__timeFilter(created_at)"
+        }
+      ],
+      "id": 6
+    },
+    {
+      "type": "stat",
+      "title": "Undos (range, merges and rework)",
+      "description": "Merges and rework proposals undone in the range, counted by `undone_at` (merge manifests with `state = undone` plus proposals with `status = undone`).\n\n**Read:** how many changes were reverted.\n\n**Look for:** any undo is worth a look at the matching row in *Merge history* or in the proposal table; a rising count = the changes were wrong.\n\n**Example:** 2 = two merges or applied proposals were reverted in the range.",
+      "gridPos": {
+        "x": 20,
+        "y": 13,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "mem0-pg"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "auto",
+        "orientation": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "mem0-pg"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT (SELECT count(*) FROM public.mem0_merge_manifests WHERE $__timeFilter(undone_at)) + (SELECT count(*) FROM public.mem0_rework_proposals WHERE $__timeFilter(undone_at)) AS undos"
+        }
+      ],
+      "id": 7
+    },
+    {
+      "type": "table",
+      "title": "Last rework runs",
+      "description": "The ten most recent rework runs (any state), newest first. `project_hash` is the project the run scanned; `ids_in_scope` is set for runs started on explicit memory ids.\n\n**Read:** `groups_done` of `groups_total` = progress; `calls` of `call_cap` = LLM calls used; `age` = time since the run was created.\n\n**Look for:** `failed` (see the Loki panel at the bottom), `cancelled`, or `running` with an age of hours; `groups_done` = `groups_total` with `state = done` is the normal end.\n\n**Example:** `done`, 14 of 14 groups, 14 of 300 calls, 2 days old = a small project scan that finished.",
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "mem0-pg"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "age"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dtdurations"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "mem0-pg"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT left(id::text, 8) AS run, state, groups_done, groups_total, calls, call_cap,\n  scope->>'project_hash' AS project_hash, jsonb_array_length(scope->'memory_ids') AS ids_in_scope,\n  created_at, extract(epoch FROM now() - created_at) AS age\nFROM public.mem0_rework_runs ORDER BY created_at DESC LIMIT 10"
+        }
+      ],
+      "id": 8
+    },
+    {
+      "type": "barchart",
+      "title": "LLM calls per run vs the 300 cap",
+      "description": "LLM calls made by the last ten rework runs (newest first). Each call covers one group of similar memories. The bar scale is fixed at 300, the default per-run cap (`CALL_CAP` in `server/services/rework_service.py`).\n\n**Read:** one bar per run; length = calls made; a run at the right edge used the whole budget.\n\n**Look for:** bars at 300 = the cap was hit, so the groups after the cap were never sent to the LLM; start a narrower run (a smaller project or explicit ids).\n\n**Example:** a bar at 212 = 212 calls, the run finished inside the cap.",
+      "gridPos": {
+        "x": 12,
+        "y": 17,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "mem0-pg"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "max": 300,
+          "noValue": "0",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 240
+              },
+              {
+                "color": "red",
+                "value": 300
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "auto",
+        "showValue": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "mem0-pg"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT left(id::text, 8) AS run, calls FROM public.mem0_rework_runs ORDER BY created_at DESC LIMIT 10"
+        }
+      ],
+      "id": 9
+    },
+    {
+      "type": "piechart",
+      "title": "Proposals by action (range)",
+      "description": "Proposals created in the range, split by `action`: UPDATE (rewrite one memory), MERGE (combine several), DROP (delete a duplicate or obsolete one). KEEP is never stored as a proposal.\n\n**Read:** each slice is one action; the legend shows the count.\n\n**Look for:** mostly DROP or MERGE = many duplicates in the corpus (good cleanup target); a large UPDATE share = the wording is being rewritten a lot; `KEEP` appears only on `error` rows (the group's reply could not be used).\n\n**Example:** MERGE 37 and DROP 1 = the run found mostly groups to combine.",
+      "gridPos": {
+        "x": 0,
+        "y": 26,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "mem0-pg"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "pieType": "pie",
+        "displayLabels": [
+          "percent"
+        ],
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "mem0-pg"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT action, count(*) AS proposals FROM public.mem0_rework_proposals WHERE $__timeFilter(created_at) GROUP BY action ORDER BY action"
+        }
+      ],
+      "id": 10
+    },
+    {
+      "type": "piechart",
+      "title": "Proposals by status (range)",
+      "description": "Proposals created in the range, split by `status`: pending (waiting), applied, rejected, undone (applied then reverted) and error (the LLM reply was not a valid list, or the call failed).\n\n**Read:** where the proposals ended up.\n\n**Look for:** a growing `error` slice = the model or the prompt is failing (see the Loki panel); a large `pending` slice = the review queue is not being worked.\n\n**Example:** applied 12, rejected 3, pending 37 = a lot of review work left.",
+      "gridPos": {
+        "x": 8,
+        "y": 26,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "mem0-pg"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "pieType": "pie",
+        "displayLabels": [
+          "percent"
+        ],
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "mem0-pg"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT status, count(*) AS proposals FROM public.mem0_rework_proposals WHERE $__timeFilter(created_at) GROUP BY status ORDER BY status"
+        }
+      ],
+      "id": 11
+    },
+    {
+      "type": "table",
+      "title": "Pending proposals by run",
+      "description": "Runs that still have pending proposals (current state): count and the age of the oldest one.\n\n**Read:** one row per run; `oldest_age` from the oldest pending proposal of that run.\n\n**Look for:** an old run with many pending proposals = that batch was never reviewed; start with it in the CMS.\n\n**Example:** `1a2b3c4d` with 37 pending and an oldest age of 6 days = a batch to review first.",
+      "gridPos": {
+        "x": 16,
+        "y": 26,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "mem0-pg"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "oldest_age"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dtdurations"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "mem0-pg"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT left(run_id::text, 8) AS run, count(*) AS pending,\n  extract(epoch FROM now() - min(created_at)) AS oldest_age\nFROM public.mem0_rework_proposals WHERE status = 'pending'\nGROUP BY run_id ORDER BY min(created_at)"
+        }
+      ],
+      "id": 12
+    },
+    {
+      "type": "stat",
+      "title": "Merges, moves and copies (range, active)",
+      "description": "Manifests in the range that are still active (not undone): one per merge, move or copy, counted by `created_at`.\n\n**Read:** how many project-scope operations ran.\n\n**Look for:** a burst of merges = a project was split or renamed; compare with the *Merge history* table.\n\n**Example:** 2 = one merge and one move in the range.",
+      "gridPos": {
+        "x": 0,
+        "y": 34,
+        "w": 8,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "mem0-pg"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "auto",
+        "orientation": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "mem0-pg"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT count(*) AS operations FROM public.mem0_merge_manifests WHERE state = 'active' AND $__timeFilter(created_at)"
+        }
+      ],
+      "id": 13
+    },
+    {
+      "type": "stat",
+      "title": "Memories moved or copied (range, active)",
+      "description": "Sum of `moved_count` over active manifests in the range: rows re-scoped to another project (merge, move) or copies created (copy).\n\n**Read:** how many memories changed project.\n\n**Look for:** a number far above what you expect for the project sizes = check the *Merge history* table for an unexpected source.\n\n**Example:** 497 = a merge that re-scoped 497 memories.",
+      "gridPos": {
+        "x": 8,
+        "y": 34,
+        "w": 8,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "mem0-pg"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "auto",
+        "orientation": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "mem0-pg"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT COALESCE(sum(moved_count), 0) AS moved FROM public.mem0_merge_manifests WHERE state = 'active' AND $__timeFilter(created_at)"
+        }
+      ],
+      "id": 14
+    },
+    {
+      "type": "stat",
+      "title": "Exact duplicates deleted (range, active)",
+      "description": "Sum of `deleted_count` over active merge manifests in the range: exact duplicates removed because the same text existed in both projects (the approved pin, or else the older row, is kept).\n\n**Read:** memories removed by merges.\n\n**Look for:** a high count after a merge is expected; deletions with no merge in the range cannot happen.\n\n**Example:** 3 = three duplicate memories were removed by merges.",
+      "gridPos": {
+        "x": 16,
+        "y": 34,
+        "w": 8,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "mem0-pg"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "auto",
+        "orientation": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "mem0-pg"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT COALESCE(sum(deleted_count), 0) AS deleted FROM public.mem0_merge_manifests WHERE state = 'active' AND $__timeFilter(created_at)"
+        }
+      ],
+      "id": 15
+    },
+    {
+      "type": "table",
+      "title": "Merge history",
+      "description": "Merge, move and copy manifests in the range, newest first. Names are the project names stored when the operation ran (`source_name`, `target_name`); a hash is shown when no name was stored. `undone_at` is set when the manifest was reverted.\n\n**Read:** `kind` (merge, move, copy), source and target project, `moved` (rows re-scoped or copied), `deleted` (duplicates removed), `state` (active or undone), `age`.\n\n**Look for:** `state = undone` = reverted; a merge with a large `deleted` count that you did not expect = check the source project.\n\n**Example:** `merge`, source `scratch-repo` into `gluepay-core`, moved 497, deleted 0, active, 3 days old.",
+      "gridPos": {
+        "x": 0,
+        "y": 38,
+        "w": 24,
+        "h": 10
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "mem0-pg"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "age"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dtdurations"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "mem0-pg"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT left(id::text, 8) AS manifest, kind,\n  COALESCE(source_name, '') AS source, left(COALESCE(source_hash, ''), 12) AS source_hash,\n  COALESCE(target_name, '') AS target, left(target_hash, 12) AS target_hash,\n  moved_count AS moved, deleted_count AS deleted, state, created_at,\n  extract(epoch FROM now() - created_at) AS age, undone_at\nFROM public.mem0_merge_manifests WHERE $__timeFilter(created_at)\nORDER BY created_at DESC LIMIT 100"
+        }
+      ],
+      "id": 16
+    },
+    {
+      "type": "timeseries",
+      "title": "Rework events over time (by op)",
+      "description": "Count of `rework` event lines per bucket, split by `op`: run_created, run_started, group_stored, run_finished, run_cancel_requested, run_failed, apply, reject, undo. Read from Loki; `op` is not a Loki label, it is read from the line with `| json`.\n\n**Read:** each colour is one operation; height = how many in that bucket.\n\n**Look for:** `group_stored` grows with a run (one per LLM group); `run_failed` or `group_stored` with error=true = see the table below; `apply` and `undo` follow admin actions.\n\n**Example:** 14 `group_stored` lines in one minute = a run that just finished 14 groups.",
+      "gridPos": {
+        "x": 0,
+        "y": 48,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0,
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "sum by (op) (count_over_time({service=\"mem0-server\", event=\"rework\"} | json op=\"op\" | __error__=\"\" [$__interval]))",
+          "queryType": "range",
+          "editorMode": "code",
+          "legendFormat": "{{op}}"
+        }
+      ],
+      "id": 17
+    },
+    {
+      "type": "timeseries",
+      "title": "Merge events over time (by action)",
+      "description": "Count of `project_merge` event lines per bucket, split by `action`: merge, move, copy, undo. Read from Loki; `action` is read from the line with `| json` (Alloy does not make it a label).\n\n**Read:** one colour per action; height = events in that bucket.\n\n**Look for:** an `undo` right after a `merge` = the merge was reverted; activity outside admin sessions is unexpected.\n\n**Example:** one `merge` line at 14:02 = one merge at that time (the event carries ids and counts only).",
+      "gridPos": {
+        "x": 12,
+        "y": 48,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0,
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "sum by (action) (count_over_time({service=\"mem0-server\", event=\"project_merge\"} | json action=\"action\" | __error__=\"\" [$__interval]))",
+          "queryType": "range",
+          "editorMode": "code",
+          "legendFormat": "{{action}}"
+        }
+      ],
+      "id": 18
+    },
+    {
+      "type": "logs",
+      "title": "Rework run failures and failed group calls",
+      "description": "`rework` lines that mean something failed: `run_failed` (the run stopped, `error_type` names the exception) and `group_stored` with `error=true` (one LLM call timed out, failed, or returned a reply that was not a valid list). The reason text is not logged; read it on the proposal (`status = error`) in Postgres.\n\n**Read:** one line per failure, newest first; fields are in the JSON of the line.\n\n**Look for:** any `run_failed` = the run is not complete; several `error=true` in one run = the model is slow or failing for that batch.\n\n**Example:** `op=run_failed error_type=RuntimeError` = the run stopped on an unexpected exception.",
+      "gridPos": {
+        "x": 0,
+        "y": 56,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true,
+        "dedupStrategy": "none"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "{service=\"mem0-server\", event=\"rework\"} | json op=\"op\", error=\"error\", error_type=\"error_type\" | op=\"run_failed\" or error=\"true\"",
+          "queryType": "range",
+          "editorMode": "code"
+        }
+      ],
+      "id": 19
+    }
+  ]
+}

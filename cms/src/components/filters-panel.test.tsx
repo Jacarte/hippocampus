@@ -78,6 +78,76 @@ describe('FiltersPanel pinned control', () => {
   })
 })
 
+describe('FiltersPanel visited control', () => {
+  beforeEach(() => {
+    vi.mocked(adminApi.listScopes).mockReset()
+    vi.mocked(adminApi.listScopes).mockResolvedValue({ users: [], agents: [], runs: [], projects: [] })
+  })
+
+  it('offers both, visited, and never options, with the help text on the label', () => {
+    render(
+      <FiltersPanel
+        onScopeChange={vi.fn()}
+        onQueryChange={vi.fn()}
+        onTypeChange={vi.fn()}
+        onProjectChange={vi.fn()}
+        onPinnedChange={vi.fn()}
+        onVisitedChange={vi.fn()}
+      />,
+    )
+    const select = screen.getByLabelText('Visited')
+    const options = Array.from(select.querySelectorAll('option')).map((o) => [o.value, o.textContent])
+    expect(options).toEqual([
+      ['', 'Both'],
+      ['visited', 'Visited'],
+      ['never', 'Never'],
+    ])
+    expect(select.closest('label')).toHaveAttribute('title', 'Visited = opened, edited or copied in the CMS')
+  })
+
+  it('reports the chosen visit filter, and reports undefined for Both', () => {
+    const onVisitedChange = vi.fn()
+    render(
+      <FiltersPanel
+        onScopeChange={vi.fn()}
+        onQueryChange={vi.fn()}
+        onTypeChange={vi.fn()}
+        onProjectChange={vi.fn()}
+        onPinnedChange={vi.fn()}
+        onVisitedChange={onVisitedChange}
+        visited="never"
+      />,
+    )
+    const select = screen.getByLabelText('Visited')
+    expect(select).toHaveValue('never')
+
+    fireEvent.change(select, { target: { value: 'visited' } })
+    expect(onVisitedChange).toHaveBeenLastCalledWith('visited')
+
+    fireEvent.change(select, { target: { value: '' } })
+    expect(onVisitedChange).toHaveBeenLastCalledWith(undefined)
+  })
+
+  it('clears the visit filter on Clear filters', () => {
+    const onVisitedChange = vi.fn()
+    render(
+      <FiltersPanel
+        onScopeChange={vi.fn()}
+        onQueryChange={vi.fn()}
+        onTypeChange={vi.fn()}
+        onProjectChange={vi.fn()}
+        onPinnedChange={vi.fn()}
+        onVisitedChange={onVisitedChange}
+        visited="visited"
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+
+    expect(onVisitedChange).toHaveBeenLastCalledWith(undefined)
+  })
+})
+
 describe('FiltersPanel scope inputs', () => {
   beforeEach(() => {
     vi.mocked(adminApi.listScopes).mockReset()
@@ -168,7 +238,7 @@ describe('FiltersPanel project filter', () => {
   beforeEach(() => {
     vi.mocked(adminApi.listScopes).mockReset()
     vi.mocked(adminApi.listScopes).mockResolvedValue({ users: [], agents: [], runs: [], projects: [] })
-    vi.mocked(adminApi.listProjects).mockResolvedValue([{ hash: 'hash-hippo', name: 'hippocampus', source: 'alias', count: 12 }])
+    vi.mocked(adminApi.listProjects).mockResolvedValue([{ hash: 'hash-hippo', name: 'hippocampus', source: 'alias', count: 12, project_id: null }])
   })
 
   it('reports the project hash chosen from the project list, not free text', async () => {
@@ -192,3 +262,43 @@ describe('FiltersPanel project filter', () => {
   })
 })
 
+
+describe('FiltersPanel More filters', () => {
+  beforeEach(() => {
+    vi.mocked(adminApi.listScopes).mockReset()
+    vi.mocked(adminApi.listScopes).mockResolvedValue({ users: [], agents: [], runs: [], projects: [] })
+  })
+
+  it('keeps the User, Agent and Run inputs in a closed More filters disclosure by default', () => {
+    render(
+      <FiltersPanel
+        onScopeChange={vi.fn()}
+        onQueryChange={vi.fn()}
+        onTypeChange={vi.fn()}
+        onProjectChange={vi.fn()}
+        onPinnedChange={vi.fn()}
+      />,
+    )
+
+    const disclosure = screen.getByText('More filters').closest('details')
+    expect(disclosure).not.toHaveAttribute('open')
+    expect(screen.getByRole('button', { name: 'Clear filters' })).toBeVisible()
+  })
+
+  it('opens the disclosure when a scope value arrives from the URL', () => {
+    render(
+      <FiltersPanel
+        scope="run"
+        scopeId="run-7"
+        onScopeChange={vi.fn()}
+        onQueryChange={vi.fn()}
+        onTypeChange={vi.fn()}
+        onProjectChange={vi.fn()}
+        onPinnedChange={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByText('More filters').closest('details')).toHaveAttribute('open')
+    expect(screen.getByLabelText('Run')).toHaveValue('run-7')
+  })
+})

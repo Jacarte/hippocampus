@@ -1,8 +1,9 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { AgeStrip } from './age-strip.tsx'
+import { VisitStatusTag } from './visit-status-tag.tsx'
 import { computeDecayDisplay } from '../lib/decay.ts'
 import { formatDate, scopeLabel, shortMemoryId } from '../lib/format.ts'
-import type { AdminMemorySummary } from '../lib/api/types.ts'
+import type { AdminMemorySummary, PinDecision, PinState } from '../lib/api/types.ts'
 import { anchorOf, memoryTypeOf } from '../lib/memory-metadata.ts'
 import { readPinState } from '../lib/pin.ts'
 import { projectChipOf, scopeIdWithoutProject } from '../lib/project.ts'
@@ -18,6 +19,13 @@ type MemoryRowProps = {
   onSelectedChange?: (memoryId: string, selected: boolean) => void
   /** Replaces the read-only type tag, for example the worklist's type select. */
   typeControl?: ReactNode
+  /** Extra meta-line tags, for example the overview or the injection status. */
+  badges?: ReactNode
+  /** Pin controls for the row's pin state. Omit to render the row without them. */
+  pin?: {
+    busy: boolean
+    onDecision: (decision: PinDecision) => void
+  }
   actions: ReactNode
 }
 
@@ -25,7 +33,7 @@ type MemoryRowProps = {
  * One memory in a list: selection, meta line, real text (clamped with an in-place expand), row
  * actions and the age strip. The Library and the Worklist both render rows through this component.
  */
-export function MemoryRow({ memory, selected, onSelectedChange, typeControl, actions }: MemoryRowProps) {
+export function MemoryRow({ memory, selected, onSelectedChange, typeControl, badges, pin, actions }: MemoryRowProps) {
   const [expanded, setExpanded] = useState(false)
   const [overflowing, setOverflowing] = useState(false)
   const textRef = useRef<HTMLParagraphElement>(null)
@@ -61,7 +69,7 @@ export function MemoryRow({ memory, selected, onSelectedChange, typeControl, act
 
   return (
     <li
-      className={`memory-row${hasSelection ? '' : ' memory-row--no-select'}${selected ? ' is-selected' : ''}${expanded ? ' is-expanded' : ''}`}
+      className={`memory-row${hasSelection ? '' : ' memory-row--no-select'}${pinState === true ? ' is-pinned' : ''}${selected ? ' is-selected' : ''}${expanded ? ' is-expanded' : ''}`}
     >
       {hasSelection && (
         <label className="memory-row-select">
@@ -85,12 +93,14 @@ export function MemoryRow({ memory, selected, onSelectedChange, typeControl, act
           {typeControl ?? (type && <span className="scope-tag">{type}</span>)}
           {pinState === true && <span className="scope-tag pin-tag">pinned</span>}
           {pinState === 'pending' && <span className="scope-tag pin-tag is-pending">pending</span>}
+          {badges}
           {anchor && (
             <span className="scope-tag anchor-tag" title={`${anchor.type}: ${anchor.locator}`}>
               {anchor.type}: {anchor.locator.length > ANCHOR_LABEL_LENGTH ? `${anchor.locator.slice(0, ANCHOR_LABEL_LENGTH)}…` : anchor.locator}
             </span>
           )}
           <span className="memory-row-created">Created: {formatDate(memory.freshness?.created_at ?? null)}</span>
+          <VisitStatusTag freshness={memory.freshness} popularity={memory.popularity} />
           <span className="memory-row-id mono" title={memory.memory_id}>
             {shortId}
           </span>
@@ -112,11 +122,46 @@ export function MemoryRow({ memory, selected, onSelectedChange, typeControl, act
               {expanded ? 'Show less' : 'Show more'}
             </button>
           )}
+          {pin && <PinControls pinState={pinState} busy={pin.busy} onDecision={pin.onDecision} />}
           {actions}
         </div>
       </div>
 
       <AgeStrip decay={decay} />
     </li>
+  )
+}
+
+type PinControlsProps = {
+  pinState: PinState | null
+  busy: boolean
+  onDecision: (decision: PinDecision) => void
+}
+
+/** Pin action for the row: Pin when unpinned, Unpin when pinned, Approve pin and Reject pin when pending. */
+function PinControls({ pinState, busy, onDecision }: PinControlsProps) {
+  if (pinState === 'pending') {
+    return (
+      <>
+        <button type="button" className="button-ghost is-compact" disabled={busy} onClick={() => onDecision('approve')}>
+          Approve pin
+        </button>
+        <button type="button" className="button-ghost is-compact" disabled={busy} onClick={() => onDecision('reject')}>
+          Reject pin
+        </button>
+      </>
+    )
+  }
+  if (pinState === true) {
+    return (
+      <button type="button" className="button-ghost is-compact" disabled={busy} onClick={() => onDecision('unpin')}>
+        Unpin
+      </button>
+    )
+  }
+  return (
+    <button type="button" className="button-ghost is-compact" disabled={busy} onClick={() => onDecision('approve')}>
+      Pin
+    </button>
   )
 }

@@ -4,6 +4,9 @@ import { AdminTokenPrompt, AdminTokenStatus } from '../components/admin-token-pr
 import { AgeStrip } from '../components/age-strip.tsx'
 import { ConfirmDialog } from '../components/confirm-dialog.tsx'
 import { CopyActionShell } from '../components/copy-action-shell.tsx'
+import { ProjectTransferPanel } from '../components/project-transfer-panel.tsx'
+import { TriageButton } from '../components/triage-button.tsx'
+import { VisitStatusTag } from '../components/visit-status-tag.tsx'
 import { Panel } from '../components/panel.tsx'
 import { adminApi } from '../lib/api/admin.ts'
 import { useAdminToken } from '../lib/admin-token.ts'
@@ -11,16 +14,8 @@ import { computeDecayDisplay } from '../lib/decay.ts'
 import { formatDate, scopeLabel } from '../lib/format.ts'
 import { anchorOf, memoryTypeOf, metadataWithType, withoutPinned } from '../lib/memory-metadata.ts'
 import { describePinError, isAdminTokenRejected, readPinState } from '../lib/pin.ts'
-import { describeProjectError, projectChipOf, projectNameOf, scopeIdWithoutProject } from '../lib/project.ts'
-import type { AdminMemoryDetail, PinDecision, ProjectNameSource } from '../lib/api/types.ts'
-
-/** What each project name source means, for the Project panel. */
-const PROJECT_SOURCE_LABEL: Record<ProjectNameSource, string> = {
-  alias: 'alias (set by you)',
-  derived: 'derived from the project id',
-  legacy: 'legacy name list',
-  unknown: 'unknown project',
-}
+import { PROJECT_SOURCE_LABEL, describeProjectError, projectChipOf, projectNameOf, scopeIdWithoutProject } from '../lib/project.ts'
+import type { AdminMemoryDetail, PinDecision } from '../lib/api/types.ts'
 
 /** Convert a metadata value to its string representation for editing. */
 function metadataValueToString(value: unknown): string {
@@ -252,6 +247,16 @@ function MemoryDetailView({ memoryId }: { memoryId: string }) {
     }
   }
 
+  /** Reloads this memory after a move, so the Project panel shows its new project. A copy leaves it unchanged. */
+  const reloadMemory = () => {
+    adminApi
+      .getMemoryDetail(memoryId)
+      .then((result) => setMemory(result))
+      .catch(() => {
+        // The panel keeps the last snapshot; the next page load shows the current project.
+      })
+  }
+
   const startRename = () => {
     if (!memory?.project) return
     setRenameDraft(memory.project.source === 'unknown' ? '' : memory.project.name)
@@ -284,9 +289,15 @@ function MemoryDetailView({ memoryId }: { memoryId: string }) {
   return (
     <div className="detail-page">
       <header className="detail-header">
-        <Link className="button-text" to="/library">
-          Back to library
-        </Link>
+        <div className="form-actions">
+          <Link className="button-text" to="/library">
+            Back to library
+          </Link>
+          <TriageButton
+            memoryId={memory.memory_id}
+            onChanged={(outcome) => (outcome === 'deleted' ? navigate('/library') : reloadMemory())}
+          />
+        </div>
         <h1 className="page-title">Memory</h1>
         <div className="detail-meta">
           <span className="scope-tag">{scopeLabel(memory.scope, scopeIdWithoutProject(memory.scope_id))}</span>
@@ -303,6 +314,7 @@ function MemoryDetailView({ memoryId }: { memoryId: string }) {
               {anchor.type}: {anchor.locator}
             </span>
           )}
+          <VisitStatusTag freshness={memory.freshness} popularity={memory.popularity} />
           <span className="mono detail-id">{memory.memory_id}</span>
         </div>
       </header>
@@ -427,6 +439,7 @@ function MemoryDetailView({ memoryId }: { memoryId: string }) {
           )}
 
           <CopyActionShell sourceMemoryId={memory.memory_id} sourceLabel={memory.memory_id} onCopy={() => {}} />
+          <ProjectTransferPanel memoryIds={[memory.memory_id]} onDone={reloadMemory} />
         </div>
 
         <aside className="detail-aside">

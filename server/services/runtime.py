@@ -56,7 +56,7 @@ def get_config_from_env() -> dict[str, Any]:
             "port": int(os.environ.get("POSTGRES_PORT", "5432")),
             "dbname": os.environ.get("POSTGRES_DB", "postgres"),
             "user": os.environ.get("POSTGRES_USER", "postgres"),
-            "password": os.environ.get("POSTGRES_PASSWORD", "postgres"),
+            "password": os.environ.get("POSTGRES_PASSWORD"),
             "collection_name": os.environ.get("POSTGRES_COLLECTION", "mem0_memories"),
             "embedding_model_dims": int(
                 os.environ.get("MEM0_EMBEDDING_MODEL_DIMS", "1536")

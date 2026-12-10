@@ -1,15 +1,29 @@
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { AdminTokenPrompt, AdminTokenStatus } from './admin-token-prompt.tsx'
 import { ConfirmDialog } from './confirm-dialog.tsx'
+import { MemoryGroupList } from './memory-group-list.tsx'
 import { MemoryRow } from './memory-row.tsx'
+import { ProjectTransferPanel } from './project-transfer-panel.tsx'
+import { TriageButton } from './triage-button.tsx'
 import { adminApi } from '../lib/api/admin.ts'
+import { describeAdminError } from '../lib/admin-action.ts'
 import { useAdminToken } from '../lib/admin-token.ts'
-import type { AdminMemoryListResponse, AdminMemorySummary, PinDecision } from '../lib/api/types.ts'
+import type { AdminMemoryListResponse, AdminMemorySummary, PinDecision, ReworkRunRequest } from '../lib/api/types.ts'
 import { memoryTypeOf, metadataWithType } from '../lib/memory-metadata.ts'
-import { describePinError, isAdminTokenRejected, readPinState } from '../lib/pin.ts'
+import {
+  bulkPinCopy,
+  bulkPinNotice,
+  describePinError,
+  isAdminTokenRejected,
+  pinDecisionDoneText,
+  planBulkPin,
+  runPinDecisions,
+  type BulkPinPlan,
+} from '../lib/pin.ts'
 import { runPerMemory, type BatchFailure, type BatchResult } from '../lib/batch.ts'
 import { shortMemoryId } from '../lib/format.ts'
+import { memoryGroupOf, type MemoryGroup } from '../lib/pinned-groups.ts'
 import { WORKLIST_QUEUES, type WorklistQueue } from '../lib/worklist.ts'
 
 const PAGE_SIZE = 50
@@ -25,6 +39,7 @@ function rowTypeOptions(type: string | undefined): readonly string[] {
 type PendingConfirm =
   | { kind: 'delete'; ids: string[] }
   | { kind: 'type'; ids: string[]; type: string }
+  | { kind: 'pin'; plan: BulkPinPlan }
 
 type ListState = {
   requestKey: string
@@ -36,6 +51,9 @@ type WorklistQueueProps = {
   queue: WorklistQueue
   /** Project hash to list within; empty string lists every project. */
   project: string
+  /** Created window, local calendar days; empty or undefined leaves that end open. */
+  createdFrom?: string
+  createdTo?: string
   refreshKey: number
   onChanged: () => void
 }
@@ -59,9 +77,10 @@ function resultNotice(action: string, total: number, result: BatchResult): strin
  * One queue's list: paging, selection, inline row actions, and bulk actions behind a confirm.
  * Mounted with a key of queue and project so paging and selection reset when either changes.
  */
-export function WorklistQueue({ queue, project, refreshKey, onChanged }: WorklistQueueProps) {
+export function WorklistQueue({ queue, project, createdFrom = '', createdTo = '', refreshKey, onChanged }: WorklistQueueProps) {
   const definition = WORKLIST_QUEUES[queue]
   const adminToken = useAdminToken()
+  const navigate = useNavigate()
   const [page, setPage] = useState(1)
   const [listState, setListState] = useState<ListState | null>(null)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
@@ -70,16 +89,30 @@ export function WorklistQueue({ queue, project, refreshKey, onChanged }: Worklis
   const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [failures, setFailures] = useState<BatchFailure[]>([])
+  const [transferOpen, setTransferOpen] = useState(false)
+  /** Group of each loaded page's last row, so a page that continues a group does not repeat its header. */
+  const [pageGroups, setPageGroups] = useState<Partial<Record<number, MemoryGroup>>>({})
 
-  const requestKey = `${queue}:${project}:${page}:${refreshKey}`
+  const requestKey = `${queue}:${project}:${createdFrom}:${createdTo}:${page}:${refreshKey}`
 
   useEffect(() => {
     let cancelled = false
 
     adminApi
-      .listMemories({ ...definition.listFilters, ...(project ? { project } : {}), page, pageSize: PAGE_SIZE })
+      .listMemories({
+        ...definition.listFilters,
+        ...(project ? { project } : {}),
+        ...(createdFrom ? { createdFrom } : {}),
+        ...(createdTo ? { createdTo } : {}),
+        pinnedFirst: true,
+        page,
+        pageSize: PAGE_SIZE,
+      })
       .then((response) => {
-        if (!cancelled) setListState({ requestKey, response })
+        if (cancelled) return
+        setListState({ requestKey, response })
+        const lastItem = response.items.at(-1)
+        if (lastItem) setPageGroups((prev) => ({ ...prev, [page]: memoryGroupOf(lastItem) }))
       })
       .catch((err: unknown) => {
         if (!cancelled) setListState({ requestKey, error: messageFor(err) })
@@ -88,7 +121,7 @@ export function WorklistQueue({ queue, project, refreshKey, onChanged }: Worklis
     return () => {
       cancelled = true
     }
-  }, [definition, project, page, requestKey])
+  }, [definition, project, createdFrom, createdTo, page, requestKey])
 
   const response = listState?.response
   const items = response?.items ?? []
@@ -112,12 +145,14 @@ export function WorklistQueue({ queue, project, refreshKey, onChanged }: Worklis
     memoryId: string,
     action: () => Promise<unknown>,
     describe: (err: unknown) => string = messageFor,
+    done?: string,
   ) => {
     setRowBusy(memoryId, true)
     setNotice(null)
     setFailures([])
     try {
       await action()
+      if (done) setNotice(done)
       onChanged()
     } catch (err) {
       setNotice(describe(err))
@@ -140,13 +175,42 @@ export function WorklistQueue({ queue, project, refreshKey, onChanged }: Worklis
     void runRowAction(memory.memory_id, () => typeUpdate(memory.memory_id, type))
   }
 
+  /** Runs one row's pin decision; without a stored token the prompt opens and the decision resumes once it is saved. */
   const handleRowPin = (memory: AdminMemorySummary, decision: PinDecision) => {
-    if (!adminToken.ensureToken()) return
-    void runRowAction(memory.memory_id, () => adminApi.setPinned(memory.memory_id, decision), describePinError)
+    const run = () =>
+      void runRowAction(
+        memory.memory_id,
+        () => adminApi.setPinned(memory.memory_id, decision),
+        describePinError,
+        pinDecisionDoneText(decision, memory.memory_id),
+      )
+    if (!adminToken.ensureToken(run)) return
+    run()
+  }
+
+  /** Opens the bulk pin confirm for the selection; without a stored token the prompt opens first. */
+  const handleBulkPin = (plan: BulkPinPlan) => {
+    const openConfirm = () => setConfirm({ kind: 'pin', plan })
+    if (!adminToken.ensureToken(openConfirm)) return
+    openConfirm()
   }
 
   const handleRowKeep = (memory: AdminMemorySummary) => {
     void runRowAction(memory.memory_id, () => adminApi.keepMemory(memory.memory_id))
+  }
+
+  /** Starts a rework run over the selection or the project filter, then opens its progress on the Rework page. */
+  const startRework = async (payload: ReworkRunRequest) => {
+    if (!adminToken.ensureToken()) return
+    setNotice(null)
+    setFailures([])
+    try {
+      const started = await adminApi.startReworkRun(payload)
+      navigate(`/rework/${encodeURIComponent(started.run_id)}`)
+    } catch (err) {
+      setNotice(describeAdminError(err, 'Could not start the rework. Try again.'))
+      if (isAdminTokenRejected(err)) adminToken.rejectToken()
+    }
   }
 
   const handleSelectedChange = (memoryId: string, selected: boolean) => {
@@ -171,29 +235,44 @@ export function WorklistQueue({ queue, project, refreshKey, onChanged }: Worklis
 
   const handleConfirm = async () => {
     if (!confirm) return
-    const { ids } = confirm
+    const ids = confirm.kind === 'pin' ? confirm.plan.memoryIds : confirm.ids
     setNotice(null)
     setFailures([])
     setBulkProgress({ done: 0, total: ids.length })
+    const onProgress = (done: number, total: number) => setBulkProgress({ done, total })
 
-    const result = await runPerMemory(
-      ids,
-      (memoryId) => (confirm.kind === 'delete' ? adminApi.deleteMemory(memoryId) : typeUpdate(memoryId, confirm.type)),
-      (done, total) => setBulkProgress({ done, total }),
-    )
+    let result: BatchResult
+    if (confirm.kind === 'pin') {
+      const pinned = await runPinDecisions(ids, confirm.plan.decision, onProgress)
+      result = pinned.result
+      if (pinned.tokenRejected) adminToken.rejectToken()
+    } else {
+      result = await runPerMemory(
+        ids,
+        (memoryId) => (confirm.kind === 'delete' ? adminApi.deleteMemory(memoryId) : typeUpdate(memoryId, confirm.type)),
+        onProgress,
+      )
+    }
 
     setBulkProgress(null)
     setConfirm(null)
     setSelectedIds(new Set(result.failed.map((failure) => failure.memoryId)))
     setFailures(result.failed)
-    const action = confirm.kind === 'delete' ? 'Deleted' : `Set type to ${confirm.type} on`
-    setNotice(resultNotice(action, ids.length, result))
+    if (confirm.kind === 'pin') {
+      setNotice(bulkPinNotice(confirm.plan.decision, ids.length, confirm.plan.skippedCount, result))
+    } else {
+      const action = confirm.kind === 'delete' ? 'Deleted' : `Set type to ${confirm.type} on`
+      setNotice(resultNotice(action, ids.length, result))
+    }
     if (result.succeeded.length > 0) onChanged()
   }
 
   const bulkBusy = bulkProgress !== null
+  const selectedItems = items.filter((item) => selectedIds.has(item.memory_id))
+  const pinPlan = planBulkPin(selectedItems)
 
   const confirmCopy = (pending: PendingConfirm) => {
+    if (pending.kind === 'pin') return bulkPinCopy(pending.plan)
     if (pending.kind === 'delete' && pending.ids.length === 1) {
       return {
         title: 'Delete this memory?',
@@ -228,6 +307,7 @@ export function WorklistQueue({ queue, project, refreshKey, onChanged }: Worklis
         </div>
         {response && <span className="queue-count">{response.total_items.toLocaleString('en-GB')} in queue</span>}
       </header>
+      <p className="status-text">Pinned memories that match the current queue and filters are listed first.</p>
 
       <AdminTokenPrompt open={adminToken.promptOpen} onSave={adminToken.saveToken} onCancel={adminToken.dismissPrompt} />
       {adminToken.hasToken && <AdminTokenStatus onClear={adminToken.clearToken} />}
@@ -244,6 +324,11 @@ export function WorklistQueue({ queue, project, refreshKey, onChanged }: Worklis
             />
             <span>Select page</span>
           </label>
+          {project !== '' && (
+            <button type="button" className="button-ghost" disabled={bulkBusy} onClick={() => startRework({ project_hash: project })}>
+              Rework this project
+            </button>
+          )}
           {selectedOnPage.length > 0 && (
             <div className="bulk-bar" role="group" aria-label="Bulk actions">
               <span className="bulk-count">{selectedOnPage.length} selected</span>
@@ -264,6 +349,15 @@ export function WorklistQueue({ queue, project, refreshKey, onChanged }: Worklis
                 <option value="procedure">procedure</option>
                 <option value="problem-fix">problem-fix</option>
               </select>
+              <button type="button" className="button-ghost" disabled={bulkBusy} onClick={() => handleBulkPin(pinPlan)}>
+                {pinPlan.decision === 'unpin' ? 'Unpin' : 'Pin'} {selectedOnPage.length}
+              </button>
+              <button type="button" className="button-ghost" disabled={bulkBusy} onClick={() => setTransferOpen((open) => !open)}>
+                Move or copy to project…
+              </button>
+              <button type="button" className="button-ghost" disabled={bulkBusy} onClick={() => startRework({ memory_ids: selectedOnPage })}>
+                Rework selection
+              </button>
               <button
                 type="button"
                 className="button is-danger"
@@ -279,6 +373,8 @@ export function WorklistQueue({ queue, project, refreshKey, onChanged }: Worklis
           )}
         </div>
       )}
+
+      {transferOpen && selectedOnPage.length > 0 && <ProjectTransferPanel memoryIds={selectedOnPage} onDone={onChanged} />}
 
       {bulkProgress && (
         <p className="status-text" role="status">
@@ -313,10 +409,14 @@ export function WorklistQueue({ queue, project, refreshKey, onChanged }: Worklis
       {!loadError && response && items.length === 0 && <p className="empty-text">{definition.emptyText}</p>}
 
       {!loadError && items.length > 0 && (
-        <ul className="memory-list" aria-label={`${definition.label} memories`} aria-busy={loading}>
-          {items.map((memory) => {
+        <MemoryGroupList
+          label={`${definition.label} memories`}
+          items={items}
+          pinnedTotal={response?.pinned_total ?? 0}
+          previousPageGroup={pageGroups[page - 1]}
+          busy={loading}
+          renderRow={(memory) => {
             const busy = busyIds.has(memory.memory_id) || bulkBusy
-            const pinState = readPinState(memory.metadata)
             const type = memoryTypeOf(memory.metadata)
             return (
               <MemoryRow
@@ -324,6 +424,7 @@ export function WorklistQueue({ queue, project, refreshKey, onChanged }: Worklis
                 memory={memory}
                 selected={selectedIds.has(memory.memory_id)}
                 onSelectedChange={handleSelectedChange}
+                pin={{ busy, onDecision: (decision) => handleRowPin(memory, decision) }}
                 typeControl={
                   <select
                     className="control-select row-type-select"
@@ -349,29 +450,10 @@ export function WorklistQueue({ queue, project, refreshKey, onChanged }: Worklis
                     <Link className="button-text" to={`/library/${memory.memory_id}`}>
                       Edit
                     </Link>
-                    {pinState === 'pending' && (
-                      <>
-                        <button type="button" className="button-ghost is-compact" disabled={busy} onClick={() => handleRowPin(memory, 'approve')}>
-                          Approve
-                        </button>
-                        <button type="button" className="button-ghost is-compact" disabled={busy} onClick={() => handleRowPin(memory, 'reject')}>
-                          Reject
-                        </button>
-                      </>
-                    )}
-                    {pinState === true && (
-                      <button type="button" className="button-ghost is-compact" disabled={busy} onClick={() => handleRowPin(memory, 'unpin')}>
-                        Unpin
-                      </button>
-                    )}
-                    {pinState === null && (
-                      <button type="button" className="button-ghost is-compact" disabled={busy} onClick={() => handleRowPin(memory, 'approve')}>
-                        Pin
-                      </button>
-                    )}
                     <button type="button" className="button-ghost is-compact" disabled={busy} onClick={() => handleRowKeep(memory)}>
                       Keep
                     </button>
+                    <TriageButton memoryId={memory.memory_id} compact onChanged={() => onChanged()} />
                     <button
                       type="button"
                       className="button-text is-danger"
@@ -384,8 +466,8 @@ export function WorklistQueue({ queue, project, refreshKey, onChanged }: Worklis
                 }
               />
             )
-          })}
-        </ul>
+          }}
+        />
       )}
 
       {!loadError && totalPages > 1 && (

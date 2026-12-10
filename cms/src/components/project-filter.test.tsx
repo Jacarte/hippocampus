@@ -13,8 +13,8 @@ vi.mock('../lib/api/admin.ts', () => ({
 import { adminApi } from '../lib/api/admin.ts'
 
 const PROJECTS = [
-  { hash: 'hash-hippo', name: 'hippocampus', source: 'alias' as const, count: 1234 },
-  { hash: 'hash-unk', name: 'unknown 9f8e7d6c', source: 'unknown' as const, count: 7 },
+  { hash: 'hash-hippo', name: 'hippocampus', source: 'alias' as const, count: 1234, project_id: null },
+  { hash: 'hash-unk', name: 'unknown 9f8e7d6c', source: 'unknown' as const, count: 7, project_id: null },
 ]
 
 function renderFilter(value = '', onChange = vi.fn()) {
@@ -41,7 +41,7 @@ describe('ProjectFilter', () => {
   it('reloads the project list when the filter is opened, so a rename shows up', async () => {
     vi.mocked(adminApi.listProjects)
       .mockResolvedValueOnce(PROJECTS)
-      .mockResolvedValueOnce([{ hash: 'hash-hippo', name: 'hippo-renamed', source: 'alias' as const, count: 1234 }])
+      .mockResolvedValueOnce([{ hash: 'hash-hippo', name: 'hippo-renamed', source: 'alias' as const, count: 1234, project_id: null }])
     const { container } = render(<ProjectFilter value="" onChange={vi.fn()} />)
     await waitFor(() => expect(container.querySelectorAll('datalist option')).toHaveLength(2))
 

@@ -31,7 +31,17 @@ from api_models import (
     ScopeType,
     UnifiedQueryRequest,
 )
-from services.admin_service import AdminMemoryNotFoundError, AdminService
+from services.admin_service import (
+    AdminCreatedWindow,
+    AdminMemoryNotFoundError,
+    AdminService,
+    parse_created_window,
+)
+from routes_merge import create_merge_router
+from routes_rework import build_rework_router
+from routes_triage import build_triage_router
+from services.project_merge_service import ensure_merge_schema
+from services.rework_service import ensure_rework_schema
 from services.anchor_service import AnchorService
 from services.memory_service import MemoryService
 from services.mem0_compat import MemoryWriteError
@@ -58,6 +68,23 @@ from services.metrics import http_request_duration_seconds, http_requests_total
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
 )
+
+
+def ensure_admin_tables() -> None:
+    """Create the rework and merge tables before grafana-pg-init grants read access to them.
+
+    Each table gets its own try: a failed rework schema must not stop the merge table, which
+    grafana-pg-init waits for. A failure is logged, not raised: both services also create their
+    tables on first use.
+    """
+    try:
+        ensure_rework_schema()
+    except Exception:
+        logger.exception("rework tables could not be created at startup")
+    try:
+        ensure_merge_schema()
+    except Exception:
+        logger.exception("merge tables could not be created at startup")
 
 
 def create_app(
@@ -155,6 +182,7 @@ def create_app(
         @app.on_event("startup")
         def startup_initialize_memory() -> None:
             initialize_memory(app)
+            ensure_admin_tables()
 
     @app.get("/", summary="Redirect to documentation", include_in_schema=False)
     def home() -> RedirectResponse:
@@ -466,6 +494,31 @@ def create_app(
                 "keeps the store order."
             ),
         ),
+        created_from: str | None = Query(
+            default=None, description=_CREATED_FROM_DESCRIPTION
+        ),
+        created_to: str | None = Query(
+            default=None, description=_CREATED_TO_DESCRIPTION
+        ),
+        pinned_first: bool = Query(
+            default=False,
+            description=(
+                "When true, order the whole filtered result before paging: "
+                "approved pins first, then pending pins, then the rest. "
+                "Within each rank 'sort' applies; without 'sort' newest "
+                "created first. Filters and total_items are unchanged. "
+                "Response pinned_total counts the approved pins across all pages."
+            ),
+        ),
+        visited: Literal["visited", "never"] | None = Query(
+            default=None,
+            description=(
+                "Visit filter: 'visited' keeps memories with at least one "
+                "recorded visit, 'never' keeps memories with none. Omitted "
+                "means no filter. Applied before pagination; total_items and "
+                "pinned_total reflect it."
+            ),
+        ),
     ) -> dict[str, Any]:
         """Return a paginated list of memories, optionally filtered by scope.
 
@@ -497,8 +550,9 @@ def create_app(
 
         Returns:
             Paginated dict with ``items``, ``page``, ``page_size``,
-            ``total_items``, and ``total_pages`` keys.
+            ``total_items``, ``total_pages`` and ``pinned_total`` keys.
         """
+        created_window = _parse_created_window_or_422(created_from, created_to)
         memory_instance = get_memory_instance(request)
         return _execute_service_call(
             "admin_list_memories",
@@ -517,6 +571,9 @@ def create_app(
                 duplicate=duplicate,
                 recent=recent,
                 sort=sort,
+                created_window=created_window,
+                pinned_first=pinned_first,
+                visited=visited,
             ),
         )
 
@@ -524,19 +581,45 @@ def create_app(
         "/admin/worklist/summary",
         summary="Admin worklist queue counts",
     )
-    def admin_worklist_summary(request: Request) -> dict[str, int]:
+    def admin_worklist_summary(
+        request: Request,
+        created_from: str | None = Query(
+            default=None, description=_CREATED_FROM_DESCRIPTION
+        ),
+        created_to: str | None = Query(
+            default=None, description=_CREATED_TO_DESCRIPTION
+        ),
+    ) -> dict[str, int]:
         """Return the worklist queue counts from one scan of the corpus.
 
         Keys: ``total``, ``pending``, ``untyped``, ``stale``, ``duplicates``,
         ``recent_24h``, ``recent_7d``.  Each count matches the ``total_items``
-        of the equivalent ``GET /admin/memories`` query.
+        of the equivalent ``GET /admin/memories`` query.  ``created_from`` /
+        ``created_to`` narrow every count to that creation window.
         """
+        created_window = _parse_created_window_or_422(created_from, created_to)
         memory_instance = get_memory_instance(request)
         return _execute_service_call(
             "admin_worklist_summary",
             lambda: request.app.state.admin_service.worklist_summary(
-                memory_instance
+                memory_instance, created_window
             ),
+        )
+
+    @app.get(
+        "/admin/memories/created-range",
+        summary="Admin earliest and latest created_at in the corpus",
+    )
+    def admin_memories_created_range(request: Request) -> dict[str, str | None]:
+        """Return ``{earliest, latest}``: the UTC ISO 8601 bounds of ``created_at``.
+
+        Both are ``null`` when no memory has a parseable ``created_at``.  Use it
+        to bound the ``created_from`` / ``created_to`` pickers.
+        """
+        memory_instance = get_memory_instance(request)
+        return _execute_service_call(
+            "admin_memories_created_range",
+            lambda: request.app.state.admin_service.created_range(memory_instance),
         )
 
     @app.get(
@@ -863,6 +946,9 @@ def create_app(
             ),
         )
 
+    app.include_router(create_merge_router(require_pin_admin_token))
+    app.include_router(build_rework_router(require_pin_admin_token))
+    app.include_router(build_triage_router())
     return app
 
 
@@ -884,6 +970,29 @@ def require_pin_admin_token(
     provided = (x_admin_token or "").encode()
     if not hmac.compare_digest(provided, expected.encode()):
         raise HTTPException(status_code=401, detail="invalid or missing X-Admin-Token")
+
+
+_CREATED_FROM_DESCRIPTION = (
+    "Optional lower bound on created_at (inclusive): an ISO 8601 date "
+    "(a UTC day, e.g. 2026-12-01) or an offset-aware datetime (e.g. "
+    "2026-12-01T00:00:00+01:00). Naive datetimes are rejected with 422. "
+    "Memories without a parseable created_at are excluded when either bound is set."
+)
+_CREATED_TO_DESCRIPTION = (
+    "Optional upper bound on created_at, inclusive: a date covers its whole "
+    "UTC day, a datetime is an exact bound. Same format and 422 rules as "
+    "created_from; created_from must not be after created_to."
+)
+
+
+def _parse_created_window_or_422(
+    created_from: str | None, created_to: str | None
+) -> AdminCreatedWindow | None:
+    """Parse the created-date query values; a malformed or empty window is a 422."""
+    try:
+        return parse_created_window(created_from, created_to)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 def _execute_service_call(operation: str, handler: Any) -> Any:

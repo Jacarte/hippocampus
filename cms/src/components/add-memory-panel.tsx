@@ -7,13 +7,14 @@ import { scopeLabel } from '../lib/format.ts'
 type AddMemoryPanelProps = {
   scope: ScopeKind
   scopeId: string
+  /** Git id of the chosen project, written as `metadata.project_id`; omitted when the picker does not know it. */
+  projectId?: string
   onAddSuccess?: () => void
 }
 
-export function AddMemoryPanel({ scope, scopeId, onAddSuccess }: AddMemoryPanelProps) {
+export function AddMemoryPanel({ scope, scopeId, projectId, onAddSuccess }: AddMemoryPanelProps) {
   const [content, setContent] = useState('')
   const [memoryType, setMemoryType] = useState('stable-fact')
-  const [projectId, setProjectId] = useState('')
   const [status, setStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle')
 
   const canAdd = scopeId.length > 0 && content.trim().length > 0 && status !== 'loading'
@@ -28,7 +29,7 @@ export function AddMemoryPanel({ scope, scopeId, onAddSuccess }: AddMemoryPanelP
         scope,
         scope_id: scopeId,
         messages: [{ role: 'user', content: content.trim() }],
-        metadata: { type: memoryType, project_id: projectId || undefined },
+        metadata: { type: memoryType, project_id: projectId },
       })
 
       setContent('')
@@ -55,23 +56,6 @@ export function AddMemoryPanel({ scope, scopeId, onAddSuccess }: AddMemoryPanelP
               if (status === 'success' || status === 'error') setStatus('idle')
             }}
             placeholder="e.g. Prefers concise answers; uses TanStack Router."
-          />
-        </div>
-
-        <label className="form-label" htmlFor="add-project">
-          Project
-        </label>
-        <div className="form-field">
-          <input
-            id="add-project"
-            type="text"
-            className="control-input mono"
-            value={projectId}
-            onChange={(e) => {
-              setProjectId(e.target.value)
-              if (status === 'success' || status === 'error') setStatus('idle')
-            }}
-            placeholder="e.g. my-project"
           />
         </div>
 

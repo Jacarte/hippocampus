@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
+import { MemoryRouter } from 'react-router-dom'
 
 import { AddPage } from './add-page.tsx'
 import { ScopeProvider } from '../lib/scope-context.tsx'
@@ -11,7 +12,7 @@ vi.mock('../lib/api/admin.ts', () => ({
     listScopes: vi.fn(),
     listProjects: vi.fn(() => Promise.resolve([])),
     listMemories: vi.fn(),
-    createMemory: vi.fn(),
+    createMemory: vi.fn(() => Promise.resolve(undefined)),
   },
 }))
 
@@ -30,10 +31,12 @@ describe('AddPage scope', () => {
 
   it('keeps the impersonation apart from the Library scope', async () => {
     render(
-      <ScopeProvider>
-        <AddPage />
-        <LibraryScopeProbe />
-      </ScopeProvider>,
+      <MemoryRouter>
+        <ScopeProvider>
+          <AddPage />
+          <LibraryScopeProbe />
+        </ScopeProvider>
+      </MemoryRouter>,
     )
 
     fireEvent.change(screen.getByLabelText('User'), { target: { value: 'bob' } })
@@ -41,5 +44,108 @@ describe('AddPage scope', () => {
 
     await waitFor(() => expect(screen.getByText(/Add memory as .*bob/)).toBeInTheDocument())
     expect(screen.getByTestId('library-scope')).toHaveTextContent('user:')
+  })
+})
+
+describe('AddPage prefill', () => {
+  beforeEach(() => {
+    vi.mocked(adminApi.listScopes).mockResolvedValue({ users: [], agents: [], runs: [], projects: [] })
+  })
+
+  it('fills the User field and applies it when opened with ?user=', async () => {
+    render(
+      <ScopeProvider>
+        <MemoryRouter initialEntries={['/add?user=default-user%3Aglobal']}>
+          <AddPage />
+        </MemoryRouter>
+      </ScopeProvider>,
+    )
+
+    expect(screen.getByLabelText('User')).toHaveValue('default-user:global')
+    await waitFor(() => {
+      expect(screen.getByText('Add memory as u:default-user:global')).toBeInTheDocument()
+    })
+  })
+})
+
+describe('AddPage project choice', () => {
+  const PROJECTS = [
+    { hash: 'hash-hippo', name: 'hippocampus', source: 'derived' as const, count: 300, project_id: 'git:github.com/acme/hippocampus' },
+  ]
+
+  beforeEach(() => {
+    vi.mocked(adminApi.listScopes).mockResolvedValue({ users: [], agents: [], runs: [], projects: [] })
+    vi.mocked(adminApi.listProjects).mockResolvedValue(PROJECTS)
+    vi.mocked(adminApi.createMemory).mockReset()
+  })
+
+  function chooseProject(value: string) {
+    const input = screen.getByLabelText('Project')
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value } })
+  }
+
+  it('writes to the user project scope and carries the project git id as metadata', async () => {
+    render(
+      <ScopeProvider>
+        <MemoryRouter>
+          <AddPage />
+        </MemoryRouter>
+      </ScopeProvider>,
+    )
+    await waitFor(() => expect(adminApi.listProjects).toHaveBeenCalled())
+    // The Global entry and the one project are the two picker options.
+    await waitFor(() => expect(document.querySelectorAll('datalist option')).toHaveLength(2))
+
+    fireEvent.change(screen.getByLabelText('User'), { target: { value: 'bob' } })
+    chooseProject('hippocampus (300)')
+    fireEvent.click(screen.getByRole('button', { name: 'Set impersonation' }))
+    fireEvent.change(screen.getByLabelText('Text'), { target: { value: 'Prefers tabs' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add memory' }))
+
+    await waitFor(() => expect(adminApi.createMemory).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(adminApi.createMemory).mock.calls[0]?.[0]).toEqual({
+      scope: 'user',
+      scope_id: 'bob:project:hash-hippo',
+      messages: [{ role: 'user', content: 'Prefers tabs' }],
+      metadata: { type: 'stable-fact', project_id: 'git:github.com/acme/hippocampus' },
+    })
+  })
+
+  it('writes to the Global scope of the user with no project id', async () => {
+    render(
+      <ScopeProvider>
+        <MemoryRouter>
+          <AddPage />
+        </MemoryRouter>
+      </ScopeProvider>,
+    )
+    await waitFor(() => expect(document.querySelectorAll('datalist option')).toHaveLength(2))
+
+    fireEvent.change(screen.getByLabelText('User'), { target: { value: 'bob' } })
+    chooseProject('Global (no project)')
+    fireEvent.click(screen.getByRole('button', { name: 'Set impersonation' }))
+    fireEvent.change(screen.getByLabelText('Text'), { target: { value: 'Shared note' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add memory' }))
+
+    await waitFor(() => expect(adminApi.createMemory).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(adminApi.createMemory).mock.calls[0]?.[0]).toMatchObject({ scope: 'user', scope_id: 'bob:global' })
+    expect(vi.mocked(adminApi.createMemory).mock.calls[0]?.[0].metadata?.project_id).toBeUndefined()
+  })
+
+  it('asks for a User before a project can be chosen', async () => {
+    render(
+      <ScopeProvider>
+        <MemoryRouter>
+          <AddPage />
+        </MemoryRouter>
+      </ScopeProvider>,
+    )
+    await waitFor(() => expect(document.querySelectorAll('datalist option')).toHaveLength(2))
+
+    chooseProject('hippocampus (300)')
+    fireEvent.click(screen.getByRole('button', { name: 'Set impersonation' }))
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Set a User first: a project belongs to one user.')
   })
 })

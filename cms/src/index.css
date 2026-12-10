@@ -39,6 +39,7 @@
   --space-8: 2.5rem;
 
   --control-height: 2.5rem;
+  --label-height: 1.25rem;
   --radius-sm: 6px;
   --radius-lg: 10px;
 
@@ -184,12 +185,92 @@ button {
   border-color: var(--color-border);
 }
 
+/* Who am I sits at the foot of the rail, above the backend pill; it takes the auto margin. */
+.who-am-i {
+  display: grid;
+  gap: var(--space-2);
+  margin-top: auto;
+  padding: var(--space-3) var(--space-2) 0;
+  border-top: 1px solid var(--color-border);
+  color: var(--color-muted);
+  font-size: 0.8125rem;
+}
+
+.who-am-i-title {
+  margin: 0;
+  color: var(--color-text);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.who-am-i-list {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.who-am-i-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+}
+
+.who-am-i-row dt {
+  grid-column: 1;
+  grid-row: 1;
+  color: var(--color-subtle);
+}
+
+.who-am-i-row .who-am-i-value {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+
+.who-am-i-copy {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.who-am-i-value {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--color-text);
+  font-size: 0.75rem;
+}
+
+.who-am-i-copy {
+  min-height: 1.75rem;
+  padding: 0.125rem var(--space-2);
+  font-size: 0.75rem;
+}
+
+.who-am-i-empty,
+.who-am-i-help {
+  margin: 0;
+  text-wrap: pretty;
+}
+
+.who-am-i-help a {
+  color: var(--color-text);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+
+.who-am-i-status {
+  min-height: 1em;
+  color: var(--color-strata-compact);
+  font-size: 0.75rem;
+}
+
 .backend-pill {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
-  margin-top: auto;
   padding: 0 var(--space-2);
   color: var(--color-muted);
   font-size: 0.8125rem;
@@ -232,6 +313,7 @@ button {
 
 .page-stack {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-6);
   align-content: start;
 }
@@ -775,12 +857,15 @@ button {
   font-size: 0.875rem;
 }
 
-/* Filters: one compact bar above the list, wrapping on narrow screens. */
+/* Filters: one compact bar above the list. Fields align at the top, so every label shares one baseline and every
+   control shares one top and height; the Created group's presets sit on a second row inside that group. */
 
+/* Filters: one 6-column grid shared by the Library and the Worklist. Every label is one line of --label-height,
+   every control is --control-height, and each row starts on one top edge. */
 .filter-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  align-items: start;
   gap: var(--space-3);
   padding: var(--space-3) 0;
   border-top: 1px solid var(--color-border);
@@ -790,17 +875,171 @@ button {
 .filter-field {
   display: grid;
   gap: var(--space-1);
-  flex: 1 1 8rem;
   min-width: 0;
 }
 
+.filter-bar .field-label {
+  height: var(--label-height);
+  line-height: var(--label-height);
+  white-space: nowrap;
+}
+
+.filter-bar .control-input,
+.filter-bar .control-select,
+.created-row .button-ghost {
+  height: var(--control-height);
+}
+
 .filter-field--search {
-  flex: 2 1 14rem;
+  grid-column: span 3;
+}
+
+.filter-field--project {
+  grid-column: span 2;
+}
+
+.filter-bar > .status-text {
+  grid-column: 1 / -1;
 }
 
 .filter-clear {
-  align-self: center;
-  padding-bottom: 0.5rem;
+  justify-self: start;
+  align-self: start;
+  height: var(--control-height);
+  margin-top: calc(var(--label-height) + var(--space-1));
+}
+
+/* More filters: the User, Agent and Run scope inputs, closed by default. */
+
+.filter-more {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.filter-more summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2rem;
+  color: var(--color-muted);
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+
+.filter-more summary:hover {
+  color: var(--color-text);
+}
+
+.filter-more summary:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.filter-more-fields {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+}
+
+.filter-more-fields .filter-field {
+  grid-column: span 2;
+}
+
+/* Created: From and To day pickers, quick presets, and the applied window as a chip. */
+
+.created-filter {
+  display: grid;
+  gap: var(--space-2);
+  grid-column: span 3;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* Three columns (From, To, Apply dates) that match three of the six Filters columns; Apply sits on the control row. */
+.created-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: start;
+  gap: var(--space-3);
+}
+
+.created-row .button-ghost {
+  align-self: end;
+}
+
+.created-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+}
+
+.date-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.date-chip {
+  padding: 0.2rem 0.65rem;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-panel);
+  color: var(--color-muted);
+  font-size: 0.8125rem;
+  cursor: pointer;
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+
+.date-chip:hover {
+  border-color: var(--color-border-strong);
+  color: var(--color-text);
+}
+
+.created-summary {
+  margin: 0;
+}
+
+.created-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0.125rem 0.2rem 0.125rem 0.65rem;
+  border-radius: 999px;
+  background: var(--color-selected);
+  color: var(--color-text);
+  font-size: 0.8125rem;
+}
+
+.created-chip-clear {
+  display: inline-grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.created-chip-clear:hover {
+  background: var(--color-chip);
+}
+
+.created-chip-clear svg {
+  width: 0.75rem;
+  height: 0.75rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
 }
 
 /* Worklist: queue summary tabs, then the queue list. */
@@ -817,6 +1056,10 @@ button {
   border-radius: var(--radius-lg);
   background: var(--color-panel);
   overflow: hidden;
+}
+
+.queue-tabs.is-six {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
 }
 
 .queue-tab {
@@ -973,6 +1216,28 @@ button {
   list-style: none;
 }
 
+/* Pinned / Other / Pending runs of a page: a hairline rule and a title, no box. */
+.memory-groups {
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.memory-group {
+  display: grid;
+  min-width: 0;
+}
+
+.memory-group-title {
+  margin: 0;
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-muted);
+  font-size: 0.875rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
 .memory-row {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -988,6 +1253,11 @@ button {
 
 .memory-row:hover {
   background: var(--color-chip);
+}
+
+/* Approved pins: a faint wash of the pin colour; the pinned tag stays the text cue. */
+.memory-row.is-pinned {
+  background: color-mix(in srgb, var(--color-pin) 6%, transparent);
 }
 
 .memory-row.is-selected {
@@ -1069,6 +1339,125 @@ button {
   display: none;
 }
 
+/* Pins page: one section per project, with its injection-slot meter and the pending and pinned lists. */
+
+.pin-summary {
+  margin: 0;
+  color: var(--color-text);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.pin-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3);
+}
+
+.pin-filter-toggle[aria-pressed='true'] {
+  border-color: var(--color-pin);
+  background: var(--color-selected);
+}
+
+.pin-load-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.pin-project {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  align-content: start;
+  min-width: 0;
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--color-border-strong);
+}
+
+.pin-project-header {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.pin-project-header .panel-title {
+  overflow-wrap: anywhere;
+}
+
+.pin-slot-meter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.pin-slot-text {
+  margin: 0;
+  color: var(--color-text);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.pin-slots {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.pin-slot {
+  width: 1.25rem;
+  height: 0.5rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+}
+
+.pin-slot.is-filled {
+  border-color: var(--color-pin);
+  background: var(--color-pin);
+}
+
+.pin-slot-warning {
+  margin: 0;
+  color: var(--color-danger);
+  font-size: 0.875rem;
+}
+
+.pin-project-lists {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.pin-list-block {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.scope-tag.is-muted {
+  border-style: dashed;
+  color: var(--color-subtle);
+}
+
+/* Visit tag: accent and a full border when visited within the last week; muted otherwise. Never visited is dashed. */
+.scope-tag.visit-tag.is-recent {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  font-weight: 600;
+}
+
+.scope-tag.visit-tag.is-older {
+  color: var(--color-subtle);
+}
+
+.scope-tag.visit-tag.is-never {
+  border-style: dashed;
+  color: var(--color-subtle);
+}
+
 /* Age strip: colour is the age (ochre fresh, grey-green compacted); a passed TTL hatches it. */
 
 .age-strip {
@@ -1135,9 +1524,477 @@ button {
   gap: var(--space-3);
 }
 
+/* Project transfer, merge and rework. Diffs use the state colours only: removed text is brick, added text is ochre. */
+.confirm-typed {
+  gap: var(--space-2);
+}
+
+.transfer-form,
+.merge-pickers {
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  align-items: end;
+}
+
+.transfer-result {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.project-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9375rem;
+}
+
+.project-table th,
+.project-table td {
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.project-table th {
+  color: var(--color-muted);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.project-table .numeric {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.project-name.is-muted {
+  color: var(--color-muted);
+  font-weight: 400;
+}
+
+.project-link {
+  color: var(--color-text);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+
+.project-link:hover {
+  text-decoration-thickness: 2px;
+}
+
+.project-hash {
+  display: block;
+  color: var(--color-muted);
+  font-size: 0.75rem;
+}
+
+.inline-form {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+}
+
+/* Delete sits at the row's end, apart from the Rename and Rework actions. */
+.row-actions .row-action-danger {
+  margin-left: auto;
+}
+
+.merge-preview {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.merge-duplicates {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.875rem;
+}
+
+.merge-duplicates li {
+  display: grid;
+  gap: var(--space-1);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.merge-duplicate-text {
+  color: var(--color-muted);
+  overflow-wrap: anywhere;
+}
+
+.merge-history {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.merge-history-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.merge-history-text {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.merge-undo-result {
+  flex-basis: 100%;
+  display: grid;
+  gap: var(--space-2);
+}
+
+.run-progress-block {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.run-progress {
+  width: 100%;
+  height: 0.625rem;
+  accent-color: var(--color-strata-fresh);
+}
+
+.rework-run-header,
+.rework-bulk {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+}
+
+.rework-run-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.rework-run-title-row .page-title {
+  margin: 0;
+}
+
+.rework-bulk {
+  padding-bottom: var(--space-4);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.bulk-progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+/* Proposal progress: applied, rejected, then pending, drawn as one bar with the counts written beside it. */
+.proposal-progress {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+}
+
+.proposal-progress-bar {
+  display: flex;
+  width: 100%;
+  height: 0.5rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--color-border);
+}
+
+.proposal-progress-segment {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+}
+
+.proposal-progress-segment.is-applied {
+  background: var(--color-strata-compact);
+}
+
+.proposal-progress-segment.is-rejected {
+  background: var(--color-danger);
+}
+
+.proposal-progress-segment.is-deleted {
+  background: var(--color-subtle);
+}
+
+.proposal-progress-segment.is-pending {
+  background: var(--color-border-strong);
+}
+
+.proposal-progress-text {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.proposal-progress-reviewed {
+  margin: 0;
+  font-weight: 600;
+  font-size: 0.9375rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.groups-progress {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+}
+
+.rework-run-list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rework-run-row {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.rework-run-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+}
+
+.rework-run-title {
+  color: var(--color-text);
+  font-weight: 600;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.15em;
+}
+
+.rework-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* One proposal: a compact row that opens in place. The reason is one line and the rest of the row stays readable. */
+.rework-row {
+  border-bottom: 1px solid var(--color-border);
+}
+
+.rework-row-toggle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: var(--space-3) 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.rework-row-toggle:hover {
+  background: var(--color-chip);
+}
+
+.rework-row[data-status='deleted'] .rework-row-toggle {
+  color: var(--color-subtle);
+}
+
+.rework-reason-line {
+  flex: 1 1 12rem;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rework-detail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+  padding: 0 0 var(--space-4);
+}
+
+.rework-action {
+  padding: 0.125rem var(--space-2);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  font-weight: 600;
+  font-size: 0.8125rem;
+  letter-spacing: 0.02em;
+}
+
+.rework-meta {
+  color: var(--color-muted);
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.rework-reason {
+  margin: 0;
+}
+
+/* The delete and pin confirms list each memory: its tick on the left, the project (and badge) above its text, the text clamped to two lines. */
+.rework-pick-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.rework-pick-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: var(--space-2);
+  align-items: start;
+  min-width: 0;
+}
+
+.rework-pick-item input {
+  grid-row: 1 / span 2;
+  margin-top: 0.25rem;
+}
+
+/* The label is transparent to the grid, so its checkbox and text sit in the item's columns and the Triage button can follow them. */
+.rework-pick-label {
+  display: contents;
+}
+
+.rework-pick-item > .triage {
+  grid-column: 2;
+}
+
+.rework-pick-meta {
+  grid-column: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.rework-pick-text {
+  grid-column: 2;
+  min-width: 0;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.rework-warning {
+  margin: 0;
+  color: var(--color-danger);
+  font-weight: 600;
+  font-size: 0.875rem;
+}
+
+.rework-compare {
+  display: grid;
+  gap: var(--space-4);
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+}
+
+.rework-column {
+  display: grid;
+  gap: var(--space-2);
+  align-content: start;
+  min-width: 0;
+}
+
+.rework-column .subsection-title {
+  margin: 0;
+}
+
+.rework-items {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rework-project {
+  color: var(--color-muted);
+  font-size: 0.75rem;
+}
+
+.rework-text {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.diff-removed {
+  color: var(--color-danger);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.15em;
+}
+
+.diff-added {
+  background: rgba(154, 106, 47, 0.16);
+  color: var(--color-text);
+  text-decoration: underline;
+  text-decoration-color: var(--color-strata-fresh);
+  text-underline-offset: 0.15em;
+}
+
 /* Narrow screens: the rail becomes a top bar, grids stack, and rows keep their order. */
 
 @media (max-width: 980px) {
+  /* Filters on two columns: Search and Visited span the row, Project and the Created group follow in pairs. */
+  .filter-bar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .filter-field--search,
+  .filter-field--visited,
+  .filter-field--project,
+  .created-filter {
+    grid-column: span 2;
+  }
+
+  /* Clear filters takes its own row here, so it starts at the top of that row instead of the control offset. */
+  .filter-clear {
+    margin-top: 0;
+  }
+
+  .filter-more-fields {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .filter-more-fields .filter-field {
+    grid-column: auto;
+  }
+
   .shell-frame {
     grid-template-columns: minmax(0, 1fr);
     min-height: 0;
@@ -1160,8 +2017,10 @@ button {
     flex-wrap: wrap;
   }
 
-  .backend-pill {
+  .who-am-i {
     margin-top: 0;
+    padding: 0;
+    border-top: 0;
   }
 
   .detail-layout {
@@ -1226,6 +2085,35 @@ button {
   .form-actions--split {
     align-items: flex-start;
   }
+
+  /* Filters stack into one column: each label sits over its control, and the Created presets follow the dates. */
+  .filter-bar > * {
+    grid-column: 1 / -1;
+  }
+
+  .filter-bar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .filter-clear {
+    margin-top: 0;
+  }
+
+  .created-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .created-row .button-ghost {
+    align-self: start;
+  }
+
+  .filter-more-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .filter-more-fields .filter-field {
+    grid-column: auto;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1234,4 +2122,131 @@ button {
   *::after {
     transition-duration: 0ms !important;
   }
+}
+
+/* Triage: a model suggestion in a dialog. The chip names the suggested action; colour is the action, text carries the meaning. */
+.triage {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.triage-dialog {
+  width: min(36rem, 100%);
+  max-height: min(90vh, 46rem);
+  overflow-y: auto;
+}
+
+.triage-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.triage-head .confirm-title {
+  flex: 1 1 auto;
+}
+
+.triage-chip {
+  padding: 0.125rem 0.5rem;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-sm);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.triage-chip.is-pin {
+  color: var(--color-pin);
+}
+
+.triage-chip.is-delete {
+  color: var(--color-danger);
+}
+
+.triage-chip.is-keep {
+  color: var(--color-muted);
+}
+
+.triage-summary {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.triage-summary p {
+  margin: 0;
+}
+
+.triage-call {
+  font-weight: 600;
+}
+
+.triage-meta,
+.triage-note {
+  color: var(--color-muted);
+  font-size: 0.875rem;
+}
+
+.triage-reason {
+  max-width: 65ch;
+}
+
+.triage-text summary {
+  cursor: pointer;
+  color: var(--color-muted);
+  font-size: 0.875rem;
+}
+
+.triage-text p {
+  margin: var(--space-2) 0 0;
+  max-width: 65ch;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.triage-evidence-section {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.triage-evidence {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.triage-evidence li {
+  display: grid;
+  gap: var(--space-1);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--color-border);
+}
+
+.triage-evidence-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.triage-similarity {
+  color: var(--color-muted);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.triage-evidence-text {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.triage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-3);
 }

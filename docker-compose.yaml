@@ -79,6 +79,11 @@ services:
       MEM0_LLM_MODEL: ${MEM0_LLM_MODEL:-bedrock-nvidia-nemotron-super-3-120b}
       MEM0_LLM_TEMPERATURE: ${MEM0_LLM_TEMPERATURE:-0.7}
       OPENAI_API_KEY: ${OPENAI_API_KEY}
+      # JSON object merged into the mem0 llm config. The mem0 LiteLLM adapter forwards no per-call
+      # timeout, so a rework call that the server gives up on (CALL_TIMEOUT_SECONDS, 60s) keeps
+      # running inside litellm until litellm's REQUEST_TIMEOUT (default 6000s). Setting
+      # REQUEST_TIMEOUT=120 bounds it, but it applies to every LLM call (extraction too): decide
+      # before adding it here. The model is not changed by this comment.
       MEM0_LLM_EXTRA_CONFIG: ${MEM0_LLM_EXTRA_CONFIG:-}
 
       # LITELLM
@@ -168,6 +173,8 @@ services:
 
   # One-shot: creates/updates the read-only role grafana_ro used by Grafana's
   # Postgres datasource (mem0-pg). Idempotent, re-runs on every `docker compose up`.
+  # Grants need the tables: mem0_memories, mem0_rework_* and mem0_merge_manifests. mem0-server
+  # creates the admin tables at startup (healthy = started), and the script waits for all four.
   # Grafana does not depend on it: if it fails, only the memory text column is empty.
   grafana-pg-init:
     image: pgvector/pgvector:pg16

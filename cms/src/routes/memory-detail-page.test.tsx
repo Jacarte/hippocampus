@@ -346,7 +346,7 @@ describe('MemoryDetailPage project names', () => {
 
   it('renames the project inline and shows the new name in the open view', async () => {
     getDetailMock.mockResolvedValue(withProject({ hash: HASH, name: 'hippocampus', source: 'derived' }))
-    setAliasMock.mockResolvedValue({ hash: HASH, name: 'Memory server', source: 'alias', count: 40 })
+    setAliasMock.mockResolvedValue({ hash: HASH, name: 'Memory server', source: 'alias', count: 40, project_id: null })
     renderDetail()
     fireEvent.click(await screen.findByRole('button', { name: 'Rename' }))
 
@@ -432,3 +432,49 @@ describe('MemoryDetailPage project names', () => {
   })
 })
 
+describe('MemoryDetailPage visit status', () => {
+  beforeEach(() => {
+    getDetailMock.mockReset()
+    vi.mocked(adminApi.recordVisit).mockResolvedValue({
+      memory_id: 'mem-42',
+      total_visits: 4,
+      last_visited_at: null,
+      reason: 'detail_open',
+    })
+  })
+
+  it('shows the visit status in the header beside the memory tags', async () => {
+    getDetailMock.mockResolvedValueOnce(detail(null))
+    renderDetail()
+
+    const tag = await screen.findByText('Never visited')
+    expect(tag.closest('.detail-meta')).not.toBeNull()
+    expect(tag).toHaveClass('visit-tag', 'is-never')
+    expect(adminApi.recordVisit).toHaveBeenCalledWith('mem-42', { reason: 'detail_open' })
+  })
+})
+
+describe('MemoryDetailPage triage', () => {
+  beforeEach(() => {
+    getDetailMock.mockReset()
+    vi.mocked(adminApi.recordVisit).mockResolvedValue({
+      memory_id: 'mem-42',
+      total_visits: 1,
+      last_visited_at: null,
+      reason: 'detail_open',
+    })
+  })
+
+  afterEach(() => {
+    sessionStorage.clear()
+  })
+
+  it('offers Triage in the header, beside Back to library', async () => {
+    getDetailMock.mockResolvedValue(detail({ type: 'decision' }))
+
+    renderDetail()
+
+    const triage = await screen.findByRole('button', { name: 'Triage' })
+    expect(triage.closest('.form-actions')).toContainElement(screen.getByRole('link', { name: 'Back to library' }))
+  })
+})

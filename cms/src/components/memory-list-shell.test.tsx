@@ -18,7 +18,7 @@ vi.mock('../lib/api/admin.ts', () => ({
   adminApi: {
     listMemories: vi.fn(),
     getHealth: vi.fn(),
-    listScopes: vi.fn(),
+    listScopes: vi.fn(() => Promise.resolve({ users: [], agents: [], runs: [], projects: [] })),
     listProjects: vi.fn(() => Promise.resolve([])),
     getMemoryDetail: vi.fn(),
     createMemory: vi.fn(),
@@ -451,6 +451,48 @@ describe('MemoryListShell pin badge and pinned filter', () => {
 })
 
 
+describe('MemoryListShell visit status', () => {
+  beforeEach(() => {
+    listMemoriesMock.mockReset()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('shows the visit status on each library card beside the created date', async () => {
+    const visited = makeSummary({
+      memory_id: 'mem-visited',
+      content: 'Visited recently.',
+      freshness: {
+        last_visited_at: new Date(Date.now() - 2 * 86_400_000).toISOString(),
+        never_visited: false,
+        created_at: '2024-03-15T10:00:00Z',
+        decay_half_life_days: 30,
+        ttl_expires_at: null,
+      },
+    })
+    const never = makeSummary({
+      memory_id: 'mem-never',
+      content: 'Never opened.',
+      popularity: { total_visits: 0, visit_ratio: 0 },
+      freshness: {
+        last_visited_at: null,
+        never_visited: true,
+        created_at: '2024-03-15T10:00:00Z',
+        decay_half_life_days: 30,
+        ttl_expires_at: null,
+      },
+    })
+    listMemoriesMock.mockResolvedValueOnce(makeListResponse([visited, never]))
+
+    renderShell()
+
+    expect(await screen.findByText('Visited 2d ago')).toHaveClass('is-recent')
+    expect(screen.getByText('Never visited')).toHaveClass('is-never')
+  })
+})
+
 describe('MemoryListShell delete confirm', () => {
   beforeEach(() => {
     listMemoriesMock.mockReset()
@@ -599,5 +641,316 @@ describe('MemoryListShell page-scoped selection and delete', () => {
     // The list reloads after a successful delete; the failed row comes back still selected.
     expect(await screen.findByRole('checkbox', { name: 'Select memory mem-b' })).toBeChecked()
     expect(screen.getByRole('button', { name: 'Delete (1)' })).toBeInTheDocument()
+  })
+})
+
+describe('MemoryListShell pin controls', () => {
+  beforeEach(() => {
+    listMemoriesMock.mockReset()
+    vi.mocked(adminApi.setPinned).mockReset()
+    sessionStorage.clear()
+  })
+
+  afterEach(() => {
+    sessionStorage.clear()
+    vi.restoreAllMocks()
+  })
+
+  function libraryRow(memoryId: string): HTMLElement {
+    return screen.getByRole('checkbox', { name: `Select memory ${memoryId}` }).closest('li') as HTMLElement
+  }
+
+  it('labels the row pin action by state on every row', async () => {
+    listMemoriesMock.mockResolvedValue(
+      makeListResponse([
+        makeSummary({ memory_id: 'lp-none', content: 'Plain.', metadata: { type: 'decision' } }),
+        makeSummary({ memory_id: 'lp-on', content: 'Pinned.', metadata: { type: 'decision', pinned: true } }),
+        makeSummary({ memory_id: 'lp-pend', content: 'Pending.', metadata: { type: 'decision', pinned: 'pending' } }),
+      ]),
+    )
+    renderShell()
+    await screen.findByText('Plain.')
+
+    expect(within(libraryRow('lp-none')).getByRole('button', { name: 'Pin' })).toBeInTheDocument()
+    expect(within(libraryRow('lp-on')).getByRole('button', { name: 'Unpin' })).toBeInTheDocument()
+    expect(within(libraryRow('lp-pend')).getByRole('button', { name: 'Approve pin' })).toBeInTheDocument()
+    expect(within(libraryRow('lp-pend')).getByRole('button', { name: 'Reject pin' })).toBeInTheDocument()
+  })
+
+  it('rejects a pending pin from its row, says so, and reloads the list', async () => {
+    sessionStorage.setItem('hippocampus.adminToken', 'stored')
+    listMemoriesMock.mockResolvedValue(
+      makeListResponse([makeSummary({ memory_id: 'lr-1', content: 'Pending.', metadata: { type: 'decision', pinned: 'pending' } })]),
+    )
+    vi.mocked(adminApi.setPinned).mockResolvedValue({} as never)
+    renderShell()
+    await screen.findByText('Pending.')
+
+    fireEvent.click(within(libraryRow('lr-1')).getByRole('button', { name: 'Reject pin' }))
+
+    await waitFor(() => expect(adminApi.setPinned).toHaveBeenCalledWith('lr-1', 'reject'))
+    expect(await screen.findByText('Rejected pin for memory lr-1.')).toBeInTheDocument()
+    await waitFor(() => expect(listMemoriesMock).toHaveBeenCalledTimes(2))
+  })
+
+  it('resumes the row Pin once the admin token is saved', async () => {
+    listMemoriesMock.mockResolvedValue(makeListResponse([makeSummary({ memory_id: 'lt-1', content: 'Unpinned.', metadata: null })]))
+    vi.mocked(adminApi.setPinned).mockResolvedValue({} as never)
+    renderShell()
+    await screen.findByText('Unpinned.')
+
+    fireEvent.click(within(libraryRow('lt-1')).getByRole('button', { name: 'Pin' }))
+    expect(adminApi.setPinned).not.toHaveBeenCalled()
+
+    fireEvent.change(await screen.findByLabelText('Admin token'), { target: { value: 's3cret' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save token' }))
+
+    await waitFor(() => expect(adminApi.setPinned).toHaveBeenCalledWith('lt-1', 'approve'))
+  })
+
+  it('pins the selection behind a neutral confirm, skips memories already pinned, and reports it', async () => {
+    sessionStorage.setItem('hippocampus.adminToken', 'stored')
+    listMemoriesMock.mockResolvedValue(
+      makeListResponse([
+        makeSummary({ memory_id: 'lb-1', content: 'One.', metadata: null }),
+        makeSummary({ memory_id: 'lb-2', content: 'Two.', metadata: { pinned: true } }),
+        makeSummary({ memory_id: 'lb-3', content: 'Three.', metadata: { pinned: 'pending' } }),
+      ]),
+    )
+    vi.mocked(adminApi.setPinned).mockResolvedValue({} as never)
+    renderShell()
+    await screen.findByText('One.')
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select memory lb-1' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select memory lb-2' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select memory lb-3' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pin (3)' }))
+
+    const dialog = await screen.findByRole('alertdialog', { name: 'Pin 2 memories?' })
+    expect(within(dialog).getByText(/Pinned memories are injected into every session\./)).toBeInTheDocument()
+    expect(within(dialog).getByText(/1 already pinned memory is skipped\./)).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Pin 2' }))
+
+    await waitFor(() => expect(adminApi.setPinned).toHaveBeenCalledTimes(2))
+    expect(adminApi.setPinned).toHaveBeenNthCalledWith(1, 'lb-1', 'approve')
+    expect(adminApi.setPinned).toHaveBeenNthCalledWith(2, 'lb-3', 'approve')
+    expect(await screen.findByText('Pinned 2 of 2 memories. 1 already pinned, skipped.')).toBeInTheDocument()
+  })
+
+  it('keeps a failed bulk pin selected and names the failure', async () => {
+    sessionStorage.setItem('hippocampus.adminToken', 'stored')
+    listMemoriesMock.mockResolvedValue(
+      makeListResponse([makeSummary({ memory_id: 'lf-1', content: 'One.', metadata: null }), makeSummary({ memory_id: 'lf-2', content: 'Two.', metadata: null })]),
+    )
+    vi.mocked(adminApi.setPinned).mockResolvedValueOnce({} as never).mockRejectedValueOnce(new Error('row is locked'))
+    renderShell()
+    await screen.findByText('One.')
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select memory lf-1' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select memory lf-2' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pin (2)' }))
+    fireEvent.click(within(await screen.findByRole('alertdialog', { name: 'Pin 2 memories?' })).getByRole('button', { name: 'Pin 2' }))
+
+    expect(await screen.findByText('Pinned 1 of 2 memories. 1 failed; they stay selected.')).toBeInTheDocument()
+    expect(screen.getByText('row is locked')).toBeInTheDocument()
+    // The list reloads after a successful pin; wait for the rows before reading their selection.
+    expect(await screen.findByRole('checkbox', { name: 'Select memory lf-2' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Select memory lf-1' })).not.toBeChecked()
+  })
+
+  it('offers Unpin when every selected memory is already pinned', async () => {
+    sessionStorage.setItem('hippocampus.adminToken', 'stored')
+    listMemoriesMock.mockResolvedValue(
+      makeListResponse([
+        makeSummary({ memory_id: 'lu-1', content: 'One.', metadata: { pinned: true } }),
+        makeSummary({ memory_id: 'lu-2', content: 'Two.', metadata: { pinned: true } }),
+      ]),
+    )
+    vi.mocked(adminApi.setPinned).mockResolvedValue({} as never)
+    renderShell()
+    await screen.findByText('One.')
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select memory lu-1' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select memory lu-2' }))
+    expect(screen.queryByRole('button', { name: 'Pin (2)' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Unpin (2)' }))
+    fireEvent.click(within(await screen.findByRole('alertdialog', { name: 'Unpin 2 memories?' })).getByRole('button', { name: 'Unpin 2' }))
+
+    await waitFor(() => expect(adminApi.setPinned).toHaveBeenCalledTimes(2))
+    expect(adminApi.setPinned).toHaveBeenNthCalledWith(1, 'lu-1', 'unpin')
+    expect(adminApi.setPinned).toHaveBeenNthCalledWith(2, 'lu-2', 'unpin')
+  })
+
+  it('asks for the admin token before a bulk pin and opens the confirm once it is saved', async () => {
+    listMemoriesMock.mockResolvedValue(makeListResponse([makeSummary({ memory_id: 'lk-1', content: 'One.', metadata: null })]))
+    renderShell()
+    await screen.findByText('One.')
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select memory lk-1' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pin (1)' }))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+
+    fireEvent.change(await screen.findByLabelText('Admin token'), { target: { value: 's3cret' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save token' }))
+
+    expect(await screen.findByRole('alertdialog', { name: 'Pin 1 memory?' })).toBeInTheDocument()
+    expect(adminApi.setPinned).not.toHaveBeenCalled()
+  })
+})
+
+describe('MemoryListShell triage', () => {
+  beforeEach(() => {
+    listMemoriesMock.mockReset()
+  })
+
+  it('offers Triage on every memory row of the library', async () => {
+    listMemoriesMock.mockResolvedValueOnce(makeListResponse([makeSummary({ memory_id: 'mem-a' }), makeSummary({ memory_id: 'mem-b' })]))
+
+    renderShell('agent', 'researcher')
+
+    expect(await screen.findAllByRole('button', { name: 'Triage' })).toHaveLength(2)
+  })
+})
+
+describe('MemoryListShell pinned groups', () => {
+  beforeEach(() => {
+    listMemoriesMock.mockReset()
+    vi.mocked(adminApi.setPinned).mockReset()
+    sessionStorage.clear()
+  })
+
+  afterEach(() => {
+    sessionStorage.clear()
+    vi.restoreAllMocks()
+  })
+
+  function groupHeadings(): string[] {
+    return screen.queryAllByRole('heading', { level: 3 }).map((heading) => heading.textContent ?? '')
+  }
+
+  function groupOf(title: string): HTMLElement {
+    return screen.getByRole('heading', { name: title }).closest('.memory-group') as HTMLElement
+  }
+
+  it('asks for pinned_first and forwards the filters with it', async () => {
+    listMemoriesMock.mockResolvedValue(makeListResponse([makeSummary({ memory_id: 'pf-1', content: 'Filtered.' })]))
+    render(
+      <MemoryRouter>
+        <MemoryListShell
+          scope="user"
+          scopeId="alice"
+          query="pnpm"
+          type="decision"
+          project="hash-a"
+          createdFrom="2026-12-01"
+          createdTo="2026-12-10"
+        />
+      </MemoryRouter>,
+    )
+    await screen.findByText('Filtered.')
+
+    expect(listMemoriesMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        pinnedFirst: true,
+        query: 'pnpm',
+        type: 'decision',
+        project: 'hash-a',
+        createdFrom: '2026-12-01',
+        createdTo: '2026-12-10',
+        page: 1,
+      }),
+    )
+  })
+
+  it('heads the pinned group with the total, then pending pins and other memories', async () => {
+    listMemoriesMock.mockResolvedValue({
+      ...makeListResponse([
+        makeSummary({ memory_id: 'g-pin-1', content: 'Pinned one.', metadata: { type: 'decision', pinned: true } }),
+        makeSummary({ memory_id: 'g-pin-2', content: 'Pinned two.', metadata: { type: 'decision', pinned: true } }),
+        makeSummary({ memory_id: 'g-pend', content: 'Pending one.', metadata: { type: 'decision', pinned: 'pending' } }),
+        makeSummary({ memory_id: 'g-other', content: 'Other one.', metadata: { type: 'decision' } }),
+      ]),
+      pinned_total: 5,
+    })
+    renderShell()
+    await screen.findByText('Other one.')
+
+    expect(groupHeadings()).toEqual(['Pinned (5)', 'Pending pins (1)', 'Other memories'])
+    expect(groupOf('Pinned (5)')).toHaveTextContent('Pinned two.')
+    expect(groupOf('Pending pins (1)')).toHaveTextContent('Pending one.')
+    expect(groupOf('Other memories')).toHaveTextContent('Other one.')
+  })
+
+  it('renders no group header when pinned_total is zero', async () => {
+    listMemoriesMock.mockResolvedValue({
+      ...makeListResponse([makeSummary({ memory_id: 'z-1', content: 'Plain.', metadata: { type: 'decision' } })]),
+      pinned_total: 0,
+    })
+    renderShell()
+    await screen.findByText('Plain.')
+
+    expect(groupHeadings()).toEqual([])
+  })
+
+  it('renders no group header from a server that does not send pinned_total', async () => {
+    listMemoriesMock.mockResolvedValue(makeListResponse([makeSummary({ memory_id: 'o-1', content: 'Old server.', metadata: { pinned: true } })]))
+    renderShell()
+    await screen.findByText('Old server.')
+
+    expect(groupHeadings()).toEqual([])
+  })
+
+  it('continues the pinned group on the next page without repeating its header', async () => {
+    const pageOne = { ...makeListResponse([
+      makeSummary({ memory_id: 'pg-1', content: 'Page one pin.', metadata: { pinned: true } }),
+      makeSummary({ memory_id: 'pg-2', content: 'Page one pin two.', metadata: { pinned: true } }),
+    ]), total_items: 22, total_pages: 2, pinned_total: 3 }
+    const pageTwo = { ...makeListResponse([
+      makeSummary({ memory_id: 'pg-3', content: 'Page two pin.', metadata: { pinned: true } }),
+      makeSummary({ memory_id: 'pg-4', content: 'Page two other.', metadata: null }),
+    ]), page: 2, total_items: 22, total_pages: 2, pinned_total: 3 }
+    listMemoriesMock.mockImplementation((filters) => Promise.resolve(filters.page === 2 ? pageTwo : pageOne))
+    renderShell()
+    await screen.findByText('Page one pin.')
+    expect(groupHeadings()).toEqual(['Pinned (3)'])
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+
+    await screen.findByText('Page two other.')
+    expect(screen.getByText('Page two pin.')).toBeInTheDocument()
+    expect(groupHeadings()).toEqual(['Other memories'])
+  })
+
+  it('heads the other group on a page that starts it after a pinned page', async () => {
+    const pageOne = { ...makeListResponse([makeSummary({ memory_id: 'hp-1', content: 'Only pin.', metadata: { pinned: true } })]), total_pages: 2, total_items: 21, pinned_total: 1 }
+    const pageTwo = { ...makeListResponse([makeSummary({ memory_id: 'hp-2', content: 'First other.', metadata: null })]), page: 2, total_items: 21, total_pages: 2, pinned_total: 1 }
+    listMemoriesMock.mockImplementation((filters) => Promise.resolve(filters.page === 2 ? pageTwo : pageOne))
+    renderShell()
+    await screen.findByText('Only pin.')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+
+    await screen.findByText('First other.')
+    expect(groupHeadings()).toEqual(['Other memories'])
+  })
+
+  it('moves a row into the pinned group after its Pin reloads the list', async () => {
+    sessionStorage.setItem('hippocampus.adminToken', 'stored')
+    listMemoriesMock
+      .mockResolvedValueOnce({ ...makeListResponse([makeSummary({ memory_id: 'mv-1', content: 'Moving.', metadata: null })]), pinned_total: 0 })
+      .mockResolvedValueOnce({
+        ...makeListResponse([makeSummary({ memory_id: 'mv-1', content: 'Moving.', metadata: { pinned: true } })]),
+        pinned_total: 1,
+      })
+    vi.mocked(adminApi.setPinned).mockResolvedValue({} as never)
+    renderShell()
+    await screen.findByText('Moving.')
+    expect(groupHeadings()).toEqual([])
+
+    fireEvent.click(within(screen.getByRole('checkbox', { name: 'Select memory mv-1' }).closest('li') as HTMLElement).getByRole('button', { name: 'Pin' }))
+
+    await waitFor(() => expect(adminApi.setPinned).toHaveBeenCalledWith('mv-1', 'approve'))
+    await waitFor(() => expect(groupHeadings()).toEqual(['Pinned (1)']))
+    expect(groupOf('Pinned (1)')).toHaveTextContent('Moving.')
   })
 })

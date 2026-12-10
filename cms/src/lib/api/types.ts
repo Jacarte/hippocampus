@@ -25,8 +25,36 @@ export type PinState = true | 'pending'
 /** `pinned` list filter accepted by `GET /admin/memories`. */
 export type PinnedFilter = 'true' | 'pending'
 
+/** `visited` list filter accepted by `GET /admin/memories`; omit it for both. */
+export type VisitedFilter = 'visited' | 'never'
+
 /** Decision accepted by `POST /admin/memories/{memory_id}/pin`. */
 export type PinDecision = 'approve' | 'reject' | 'unpin'
+
+/** What the model proposes for one memory; the CMS applies it only after the user confirms. */
+export type TriageAction = 'pin' | 'delete' | 'keep'
+
+/** One memory the model found similar to the triaged one, as evidence for the suggestion. */
+export type TriageSimilarMemory = {
+  memory_id: string
+  text_preview: string
+  project: { hash: string; name: string } | null
+  /** 0 to 1. */
+  similarity: number
+}
+
+/** `POST /admin/memories/{memory_id}/triage`: a proposal only, nothing is changed by the call. */
+export type TriageResponse = {
+  memory_id: string
+  action: TriageAction
+  /** 0 to 1. */
+  confidence: number
+  reason: string
+  similar: TriageSimilarMemory[]
+  /** `true` when already pinned, `'pending'` when awaiting approval, `null` when neither. */
+  pinned: PinState | null
+  project: { hash: string; name: string } | null
+}
 
 /** Creation windows accepted by `GET /admin/memories` as `recent`. */
 export type RecentWindow = '24h'
@@ -41,6 +69,8 @@ export type AdminMemoryFilters = PaginationInput & {
   type?: string
   project?: string
   pinned?: PinnedFilter
+  /** Only memories opened, edited or copied in the CMS (`visited`), or never (`never`). */
+  visited?: VisitedFilter
   /** Only memories with no `metadata.type`. */
   typeMissing?: boolean
   /** Only memories whose recency score is below the server's stale threshold. */
@@ -49,7 +79,13 @@ export type AdminMemoryFilters = PaginationInput & {
   duplicate?: boolean
   /** Only memories created inside the window; the server uses the same window as the worklist's `recent_24h` count. */
   recent?: RecentWindow
+  /** First local calendar day kept (`YYYY-MM-DD`, inclusive); the CMS sends it as the start of that day. */
+  createdFrom?: string
+  /** Last local calendar day kept (`YYYY-MM-DD`, inclusive); the CMS sends it as the end of that day. */
+  createdTo?: string
   sort?: MemorySort
+  /** Approved pins first, then pending pins, then the rest, before paging; `sort` still orders within each rank. */
+  pinnedFirst?: boolean
 }
 
 /** Where the server took the half-life from; `fallback` means no explicit value and no known type. */
@@ -83,6 +119,12 @@ export type WorklistSummary = {
   recent_7d: number
 }
 
+/** `GET /admin/memories/created-range`: the earliest and latest `created_at`, or nulls when there are no memories. */
+export type CreatedRange = {
+  earliest: string | null
+  latest: string | null
+}
+
 export type AuditSummary = {
   impersonated_by?: string | null
   copied_from?: Record<string, unknown> | null
@@ -98,9 +140,10 @@ export type ProjectRef = {
   source: ProjectNameSource
 }
 
-/** One row of `GET /admin/projects`, most memories first. */
+/** One row of `GET /admin/projects`, most memories first. `project_id` is the git id, or null when the corpus has none. */
 export type ProjectSummary = ProjectRef & {
   count: number
+  project_id: string | null
 }
 
 export type AdminMemorySummary = {
@@ -125,6 +168,8 @@ export type AdminMemoryListResponse = {
   page_size: number
   total_items: number
   total_pages: number
+  /** Approved pins matching the filters across all pages; absent from servers without `pinned_first`. */
+  pinned_total?: number
 }
 
 export type CreateAdminMemoryRequest = {
@@ -215,4 +260,278 @@ export type ReadOnlyRetrieveRequest = {
   agent_id?: string
   run_id?: string
   limit?: number
+}
+
+/** Body of `POST /admin/memories/move` and `POST /admin/memories/copy-to-project`. */
+export type ProjectTransferRequest = {
+  memory_ids: string[]
+  target_hash: string
+}
+
+/** A memory a move or copy left out, with the server's reason (for example `same_project`). */
+export type SkippedMemory = {
+  id: string
+  reason: string
+}
+
+export type MoveMemoriesResponse = {
+  manifest_id: string
+  moved: number
+  skipped: SkippedMemory[]
+}
+
+export type CopyMemoriesToProjectResponse = {
+  manifest_id: string
+  copied: number
+  skipped: SkippedMemory[]
+}
+
+export type ProjectMergePreviewRequest = {
+  source_hash: string
+  target_hash: string
+}
+
+/** A project in a merge preview: the target also carries the git id the merged rows will get. */
+export type MergeProjectSide = {
+  hash: string
+  name: string
+  count: number
+}
+
+export type MergeTargetSide = MergeProjectSide & {
+  project_id: string | null
+}
+
+/** One exact duplicate a merge removes: `drop_id` is deleted and `keep_id` stays. */
+export type MergeDuplicate = {
+  keep_id: string
+  drop_id: string
+  text_preview: string
+}
+
+export type ProjectMergePreview = {
+  source: MergeProjectSide
+  target: MergeTargetSide
+  to_move: number
+  exact_duplicates: number
+  duplicates: MergeDuplicate[]
+  pinned_in_source: number
+  will_set_project_id: string | null
+}
+
+/** Body of `POST /admin/projects/merge`. `confirm_name` must equal the target's exact name. */
+export type ProjectMergeRequest = ProjectMergePreviewRequest & {
+  confirm_name: string
+}
+
+export type ProjectMergeResponse = {
+  manifest_id: string
+  moved: number
+  deleted_duplicates: number
+  kept_pins: number
+}
+
+/** A project named in a manifest. Moves and copies from several projects have no single source, so `source` can be null. */
+export type MergeManifestProject = {
+  hash: string
+  name: string
+}
+
+/** One row of `GET /admin/merges`, newest first: a merge, move or copy the server recorded for undo. */
+export type MergeManifest = {
+  id: string
+  kind: MergeManifestKind
+  created_at: string
+  source: MergeManifestProject | null
+  /** Null for a delete manifest, which has no target project. */
+  target: MergeManifestProject | null
+  /** Rows re-scoped by a merge or move, or copies created by a copy. */
+  moved: number
+  /** Exact duplicates a merge deleted; 0 for a move or copy. */
+  deleted: number
+  state: MergeManifestState
+}
+
+export type MergeManifestKind = 'merge' | 'move' | 'copy' | 'delete'
+
+/** `undone` manifests cannot be undone again. */
+export type MergeManifestState = 'active' | 'undone'
+
+/** A row an undo could not restore; the server changed nothing when it lists any. */
+export type MergeConflict = {
+  id: string
+  reason: string
+}
+
+/** Body of a successful `POST /admin/merges/{id}/undo`. The server sends `conflicts: []` here; conflicts come back as a 409. */
+export type MergeUndoResponse = {
+  restored: number
+  reinserted: number
+  conflicts: MergeConflict[]
+  /** Set only for an undo sent with `skip_conflicts`: the rows left as they were. */
+  skipped?: number
+}
+
+/** Body of `POST /admin/merges/{id}/undo`; omit the body for the all-or-nothing undo. */
+export type MergeUndoRequest = {
+  skip_conflicts: true
+}
+
+/** `POST /admin/projects/{hash}/delete/preview`: what a project delete would remove. Read-only. */
+export type ProjectDeletePreview = {
+  project: MergeProjectSide
+  /** Memories the delete removes. */
+  memories: number
+  pinned: number
+  pending_pins: number
+  sample: ProjectDeleteSample[]
+}
+
+/** One memory shown in the delete preview. */
+export type ProjectDeleteSample = {
+  id: string
+  text_preview: string
+}
+
+/** Body of `POST /admin/projects/{hash}/delete`. `confirm_name` must equal the project's exact name. */
+export type ProjectDeleteRequest = {
+  confirm_name: string
+}
+
+/** Response of `POST /admin/projects/{hash}/delete`: the manifest to undo from, and the memories removed. */
+export type ProjectDeleteResponse = {
+  manifest_id: string
+  deleted: number
+}
+
+/** Rework scope: one project hash, or an explicit list of memory ids. */
+export type ReworkRunRequest = { project_hash: string } | { memory_ids: string[] }
+
+export type ReworkRunState = 'queued' | 'running' | 'done' | 'cancelled' | 'failed'
+
+export type ReworkProposalStatus = 'pending' | 'applied' | 'rejected' | 'deleted' | 'undone' | 'error'
+
+export type ReworkRunCounts = Record<ReworkProposalStatus, number>
+
+/** The project a run reworks; null for a selection of memories. */
+export type ReworkRunScope = {
+  kind: ReworkRunScopeKind
+  project: { hash: string; name: string } | null
+  memory_count: number
+}
+
+export type ReworkRunScopeKind = 'project' | 'selection'
+
+/**
+ * A bulk apply or reject over every pending proposal of a run. `done` counts processed proposals, `failed` the skipped ones;
+ * `failed_reasons` counts the skipped ones by reason. `pins_demoted` counts approved pins a bulk apply returned to pending
+ * because their text changed.
+ */
+export type ReworkBulk = {
+  action: ReworkBulkAction
+  state: ReworkBulkState
+  total: number
+  done: number
+  failed: number
+  failed_reasons: Record<string, number>
+  pins_demoted: number
+}
+
+export type ReworkBulkAction = 'apply' | 'reject' | 'reopen'
+
+export type ReworkBulkState = 'running' | 'done' | 'cancelled' | 'failed'
+
+/** One rework run, as `GET /admin/rework/runs/{id}` and each item of `GET /admin/rework/runs` return it. */
+export type ReworkRun = {
+  id: string
+  state: ReworkRunState
+  scope: ReworkRunScope
+  created_at: string
+  finished_at: string | null
+  groups_total: number
+  groups_done: number
+  calls: number
+  call_cap: number
+  proposals: ReworkRunCounts
+  bulk: ReworkBulk | null
+}
+
+export type ReworkRunPage = {
+  items: ReworkRun[]
+  total_items: number
+  page: number
+  page_size: number
+}
+
+/** Body of `POST /admin/rework/runs/{id}/bulk`, and of the cancel call, which answers with the bulk it stopped. */
+export type ReworkBulkStarted = {
+  bulk: ReworkBulk
+}
+
+export type ReworkRunStarted = {
+  run_id: string
+}
+
+export type ReworkAction = 'KEEP' | 'UPDATE' | 'DROP' | 'MERGE'
+
+export type ReworkProposalItem = {
+  memory_id: string
+  text: string
+  project: { hash: string; name: string } | null
+  /** Live pin state; absent on servers that predate it, null for unpinned or deleted memories. */
+  pinned?: PinState | null
+}
+
+export type ReworkProposal = {
+  id: string
+  run_id: string
+  action: ReworkAction
+  reason: string
+  /** Null when the model gave no confidence. */
+  confidence: number | null
+  items: ReworkProposalItem[]
+  new_text: string | null
+  status: ReworkProposalStatus
+}
+
+/** `counts` are the run's proposals by status, whatever the status filter is, so filter tabs can show their totals. */
+export type ReworkProposalPage = {
+  items: ReworkProposal[]
+  page: number
+  page_size: number
+  total_items: number
+  counts: ReworkRunCounts
+}
+
+/** Sort values of `GET /admin/rework/proposals`; `confidence_desc` lists the most confident first, `action` groups by KEEP, UPDATE, DROP, MERGE. Omitted: the server's order. */
+export type ReworkProposalSort = 'confidence_desc' | 'confidence_asc' | 'action'
+
+export type ReworkProposalFilters = {
+  status?: ReworkProposalStatus
+  runId?: string
+  sort?: ReworkProposalSort
+  page?: number
+  pageSize?: number
+}
+
+export type ReworkRunFilters = {
+  page?: number
+  pageSize?: number
+}
+
+/** Body of the reject, reopen and undo routes: the status the proposal moved to. */
+export type ReworkProposalStatusResponse = {
+  status: Exclude<ReworkProposalStatus, 'error'>
+}
+
+/** Body of the apply route: the new status, and `pin_demoted` when the applied text changed an approved pin, which went back to pending. */
+export type ReworkApplyResponse = {
+  status: 'applied'
+  pin_demoted: boolean
+}
+
+/** Body of `POST /admin/rework/proposals/{id}/delete`: the memories removed and the proposal's new status. */
+export type ReworkProposalDeleteResponse = {
+  status: 'deleted'
+  deleted: number
 }

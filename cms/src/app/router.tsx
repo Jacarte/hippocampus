@@ -4,6 +4,9 @@ import { AddPage } from '../routes/add-page.tsx'
 import { LibraryPage } from '../routes/library-page.tsx'
 import { MemoryDetailPage } from '../routes/memory-detail-page.tsx'
 import { PendingPinsPage } from '../routes/pending-pins-page.tsx'
+import { ProjectsPage } from '../routes/projects-page.tsx'
+import { ReworkPage } from '../routes/rework-page.tsx'
+import { ReworkRunPage } from '../routes/rework-run-page.tsx'
 import { WorklistPage } from '../routes/worklist-page.tsx'
 
 /**
@@ -34,6 +37,18 @@ export const appRoutes: RouteObject[] = [
       {
         path: 'pins',
         element: <PendingPinsPage />,
+      },
+      {
+        path: 'projects',
+        element: <ProjectsPage />,
+      },
+      {
+        path: 'rework',
+        element: <ReworkPage />,
+      },
+      {
+        path: 'rework/:runId',
+        element: <ReworkRunPage />,
       },
       {
         path: 'add',

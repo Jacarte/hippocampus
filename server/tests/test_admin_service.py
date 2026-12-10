@@ -42,6 +42,7 @@ from services.admin_service import (
     ADMIN_IMPERSONATOR,
     _PROJECT_DIRECTORY_TTL_SECONDS,
     AdminService,
+    parse_created_window,
     _has_usable_type,
     _ProjectDirectoryCache,
 )
@@ -1375,6 +1376,7 @@ def test_list_without_sort_keeps_store_order():
 @pytest.mark.parametrize(
     ("param", "summary_key"),
     [
+        ({}, "total"),
         ({"type_missing": True}, "untyped"),
         ({"stale": True}, "stale"),
         ({"duplicate": True}, "duplicates"),
@@ -1383,10 +1385,22 @@ def test_list_without_sort_keeps_store_order():
         ({"recent": "7d"}, "recent_7d"),
     ],
 )
-def test_worklist_summary_counts_equal_matching_list_totals(param, summary_key):
+@pytest.mark.parametrize(
+    "created",
+    [
+        (None, None),
+        (_iso_days_ago(10), None),
+        (None, _iso_days_ago(1)),
+        (_iso_days_ago(10), _iso_days_ago(1)),
+    ],
+)
+def test_worklist_summary_counts_equal_matching_list_totals(param, summary_key, created):
     service, memory = _corpus_service_and_memory()
-    summary = service.worklist_summary(memory)
-    listed = service.list_memories(memory, page=1, page_size=1, **param)
+    window = parse_created_window(*created)
+    summary = service.worklist_summary(memory, window)
+    listed = service.list_memories(
+        memory, page=1, page_size=1, created_window=window, **param
+    )
     assert listed["total_items"] == summary[summary_key]
 
 
@@ -1723,3 +1737,521 @@ def test_list_memories_reads_corpus_fresh_not_from_detail_cache():
     reads_before = memory.corpus_reads
     service.list_memories(memory, page=1, page_size=20)
     assert memory.corpus_reads > reads_before
+
+
+def _dated_records() -> dict[str, dict[str, Any]]:
+    """Fixed-date corpus for created-window tests (no relative clocks).
+
+    x1: 2026-11-30T23:30Z decision   x6: 2026-12-01T00:30+01:00 (= 2026-11-30T23:30Z)
+    x2: 2026-12-01T00:00Z            x3: 2026-12-01T23:59:59Z untyped
+    x4: 2026-12-02T00:00Z, text as x1 (duplicate)   x5: no created_at
+    """
+    return {
+        "x1": {"id": "x1", "memory": "Ship it", "metadata": {
+            "type": "decision", "created_at": "2026-11-30T23:30:00+00:00"}},
+        "x2": {"id": "x2", "memory": "alpha", "metadata": {
+            "type": "procedure", "created_at": "2026-12-01T00:00:00+00:00"}},
+        "x3": {"id": "x3", "memory": "beta", "metadata": {
+            "created_at": "2026-12-01T23:59:59+00:00"}},
+        "x4": {"id": "x4", "memory": "Ship it", "metadata": {
+            "type": "decision", "created_at": "2026-12-02T00:00:00+00:00"}},
+        "x5": {"id": "x5", "memory": "gamma", "metadata": {"type": "decision"}},
+        "x6": {"id": "x6", "memory": "delta", "metadata": {
+            "type": "stable-fact", "created_at": "2026-12-01T00:30:00+01:00"}},
+    }
+
+
+def _dated_service_and_memory() -> tuple[AdminService, _CorpusMemory]:
+    memory = _CorpusMemory()
+    memory.records = _dated_records()
+    return _make_admin_service(), memory
+
+
+def _created_list(memory: _CorpusMemory, service: AdminService, **kwargs: Any) -> list[str]:
+    window = parse_created_window(kwargs.pop("created_from", None), kwargs.pop("created_to", None))
+    page = service.list_memories(
+        memory, page=1, page_size=100, created_window=window, **kwargs
+    )
+    return sorted(_ids(page))
+
+
+def test_parse_created_window_is_none_without_bounds():
+    assert parse_created_window(None, None) is None
+
+
+def test_parse_created_window_date_bounds_cover_whole_utc_days():
+    window = parse_created_window("2026-12-01", "2026-12-01")
+    assert window.start == parse_created_window("2026-12-01T00:00:00Z", None).start
+    assert window.end == parse_created_window("2026-12-02T00:00:00Z", None).start
+    assert window.end_exclusive is True
+    assert window.contains(parse_created_window("2026-12-01T23:59:59.999Z", None).start)
+    assert not window.contains(parse_created_window("2026-12-02T00:00:00Z", None).start)
+
+
+def test_parse_created_window_datetime_upper_bound_is_inclusive():
+    window = parse_created_window(None, "2026-12-01T00:00:00+00:00")
+    assert window.end_exclusive is False
+    assert window.contains(parse_created_window("2026-12-01T00:00:00Z", None).start)
+    assert not window.contains(parse_created_window("2026-12-01T00:00:01Z", None).start)
+
+
+@pytest.mark.parametrize(
+    ("created_from", "created_to"),
+    [
+        ("2026-12-01T00:00:00", None),
+        (None, "2026-12-01T00:00:00"),
+        ("2026-13-01", None),
+        ("2026-02-30", None),
+        ("yesterday", None),
+        ("", None),
+        ("2026-12-02", "2026-12-01"),
+        ("2026-12-02T00:00:00+00:00", "2026-12-01"),
+        ("2026-12-01T00:00:00+01:00", "2026-11-30T22:59:59+00:00"),
+    ],
+)
+def test_parse_created_window_rejects_naive_malformed_and_reversed_bounds(
+    created_from, created_to
+):
+    with pytest.raises(ValueError):
+        parse_created_window(created_from, created_to)
+
+
+def test_parse_created_window_accepts_same_instant_as_both_bounds():
+    window = parse_created_window("2026-12-01T00:00:00+00:00", "2026-12-01T00:00:00Z")
+    assert window.start == window.end and window.end_exclusive is False
+
+
+def test_list_created_date_bounds_are_utc_days_inclusive():
+    service, memory = _dated_service_and_memory()
+    assert _created_list(memory, service, created_from="2026-12-01") == [
+        "x2", "x3", "x4",
+    ]
+    assert _created_list(
+        memory, service, created_from="2026-12-01", created_to="2026-12-01"
+    ) == ["x2", "x3"]
+
+
+def test_list_created_datetime_upper_bound_is_exact_and_inclusive():
+    service, memory = _dated_service_and_memory()
+    assert _created_list(
+        memory, service, created_to="2026-12-01T00:00:00+00:00"
+    ) == ["x1", "x2", "x6"]
+
+
+def test_list_created_offset_datetime_crosses_utc_midnight():
+    service, memory = _dated_service_and_memory()
+    # 2026-12-01T00:00+01:00 is 2026-11-30T23:00Z: x1 and x6 (23:30Z) are inside it,
+    # while the date-valued bound 2026-12-01 (a UTC day) leaves them out.
+    assert _created_list(
+        memory, service, created_from="2026-12-01T00:00:00+01:00"
+    ) == ["x1", "x2", "x3", "x4", "x6"]
+    assert _created_list(memory, service, created_from="2026-12-01") == ["x2", "x3", "x4"]
+
+
+def test_list_created_window_excludes_rows_without_created_at():
+    service, memory = _dated_service_and_memory()
+    assert "x5" in _ids(service.list_memories(memory, page=1, page_size=100))
+    assert "x5" not in _created_list(memory, service, created_from="2000-01-01")
+    assert "x5" not in _created_list(memory, service, created_to="2100-01-01")
+
+
+def test_list_created_window_combines_with_filters_and_sorts_before_paging():
+    service, memory = _dated_service_and_memory()
+    window_kwargs = {"created_from": "2026-12-01", "created_to": "2026-12-02"}
+    assert _created_list(memory, service, type="decision", **window_kwargs) == ["x4"]
+    # x4's duplicate partner x1 is outside the window, so x4 is not a duplicate here.
+    assert _created_list(memory, service, duplicate=True, **window_kwargs) == []
+    assert _created_list(memory, service, query="ship", **window_kwargs) == ["x4"]
+    window = parse_created_window("2026-11-30", "2026-12-01")
+    paged = service.list_memories(
+        memory, page=2, page_size=2, created_window=window, sort="created_asc"
+    )
+    assert paged["total_items"] == 4
+    # x1 and x6 share the 23:30Z instant, so page 1 holds both in some order.
+    first = service.list_memories(
+        memory, page=1, page_size=2, created_window=window, sort="created_asc"
+    )
+    assert sorted(_ids(first)) == ["x1", "x6"]
+    assert _ids(paged) == ["x2", "x3"]
+
+
+def test_list_created_window_duplicates_count_inside_the_window_only():
+    service, memory = _dated_service_and_memory()
+    # x1 and x4 are duplicates, but a window that holds only one of them has none.
+    assert _created_list(
+        memory, service, duplicate=True, created_from="2026-12-01"
+    ) == []
+    assert _created_list(
+        memory, service, duplicate=True, created_from="2026-11-30"
+    ) == ["x1", "x4"]
+
+
+def test_created_range_returns_utc_bounds_and_ignores_undated_rows():
+    service, memory = _dated_service_and_memory()
+    assert service.created_range(memory) == {
+        "earliest": "2026-11-30T23:30:00+00:00",
+        "latest": "2026-12-02T00:00:00+00:00",
+    }
+
+
+def test_created_range_is_null_without_any_dated_row():
+    memory = _CorpusMemory()
+    memory.records = {"n": {"id": "n", "memory": "x", "metadata": {}}}
+    assert _make_admin_service().created_range(memory) == {
+        "earliest": None,
+        "latest": None,
+    }
+
+
+class _EmptyGetAllMemory(_CorpusMemory):
+    def get_all(self, *, user_id=None, agent_id=None, run_id=None):
+        return []
+
+
+def test_created_window_applies_on_postgres_fallback_path():
+    memory = _EmptyGetAllMemory()
+    service = _make_admin_service()
+    service._postgres_fallback_query = MagicMock(return_value=[
+        ("pg-1", {"data": "old", "type": "decision",
+                  "created_at": "2026-11-30T12:00:00+00:00", "user_id": "u"}),
+        ("pg-2", {"data": "day", "user_id": "u",
+                  "created_at": "2026-12-01T12:00:00+00:00"}),
+        ("pg-3", {"data": "undated", "type": "decision", "user_id": "u"}),
+    ])
+    window = parse_created_window("2026-12-01", "2026-12-01")
+    page = service.list_memories(memory, page=1, page_size=10, created_window=window)
+    assert _ids(page) == ["pg-2"]
+    summary = service.worklist_summary(memory, window)
+    assert summary == {
+        "total": 1,
+        "pending": 0,
+        "untyped": 1,
+        "stale": 0,
+        "duplicates": 0,
+        "recent_24h": 0,
+        "recent_7d": 0,
+    }
+    assert service.created_range(memory) == {
+        "earliest": "2026-11-30T12:00:00+00:00",
+        "latest": "2026-12-01T12:00:00+00:00",
+    }
+
+
+# -----------------------------------------------------------------------
+# list_memories(pinned_first=True): pin rank before paging
+# -----------------------------------------------------------------------
+
+
+def _pinned_order_records() -> dict[str, dict[str, Any]]:
+    """Approved pins p1-p3, pending q1, plain r1-r3 with mixed ages and projects.
+
+    p1: approved, 10d, decision            p2: approved, 1d, procedure
+    p3: approved, 5d, decision, alpha      q1: pending, 2d, alpha
+    r1: plain, 0.5d                        r2: plain, 20d, decision
+    r3: plain, undated, alpha
+    """
+    return {
+        "p1": {"id": "p1", "memory": "pin one", "metadata": {
+            "type": "decision", "pinned": True, "created_at": _iso_days_ago(10)}},
+        "p2": {"id": "p2", "memory": "pin two", "metadata": {
+            "type": "procedure", "pinned": True, "created_at": _iso_days_ago(1)}},
+        "p3": {"id": "p3", "memory": "pin three", "metadata": {
+            "type": "decision", "pinned": True, "project": "alpha",
+            "created_at": _iso_days_ago(5)}},
+        "q1": {"id": "q1", "memory": "pending pin", "metadata": {
+            "pinned": "pending", "project": "alpha", "created_at": _iso_days_ago(2)}},
+        "r1": {"id": "r1", "memory": "plain one", "metadata": {
+            "created_at": _iso_days_ago(0.5)}},
+        "r2": {"id": "r2", "memory": "plain two", "metadata": {
+            "type": "decision", "created_at": _iso_days_ago(20)}},
+        "r3": {"id": "r3", "memory": "plain three", "metadata": {"project": "alpha"}},
+    }
+
+
+def _pinned_order_service(
+    records: dict[str, dict[str, Any]] | None = None,
+) -> tuple[AdminService, _CorpusMemory]:
+    memory = _CorpusMemory()
+    memory.records = records if records is not None else _pinned_order_records()
+    return _make_admin_service(), memory
+
+
+def test_pinned_first_orders_pins_then_pending_then_rest_newest_first():
+    service, memory = _pinned_order_service()
+    page = service.list_memories(memory, page=1, page_size=20, pinned_first=True)
+    assert _ids(page) == ["p2", "p3", "p1", "q1", "r1", "r2", "r3"]
+    assert page["total_items"] == 7
+
+
+def test_pinned_first_pins_span_page_boundary_across_pages():
+    service, memory = _pinned_order_service()
+    pages = [
+        _ids(service.list_memories(
+            memory, page=number, page_size=2, pinned_first=True))
+        for number in (1, 2, 3, 4)
+    ]
+    assert pages == [["p2", "p3"], ["p1", "q1"], ["r1", "r2"], ["r3"]]
+
+
+def test_pinned_first_applies_sort_within_each_rank():
+    service, memory = _pinned_order_service()
+    ascending = _ids(service.list_memories(
+        memory, page=1, page_size=20, sort="created_asc", pinned_first=True))
+    assert ascending == ["p1", "p3", "p2", "q1", "r2", "r1", "r3"]
+    stale_first = _ids(service.list_memories(
+        memory, page=1, page_size=20, sort="recency_asc", pinned_first=True))
+    assert sorted(stale_first[:3]) == ["p1", "p2", "p3"]
+    assert stale_first[3] == "q1"
+    assert sorted(stale_first[4:]) == ["r1", "r2", "r3"]
+
+
+def test_pinned_first_combines_with_type_project_and_created_window():
+    service, memory = _pinned_order_service()
+    typed = _ids(service.list_memories(
+        memory, page=1, page_size=20, type="decision", pinned_first=True))
+    assert typed == ["p3", "p1", "r2"]
+    in_project = _ids(service.list_memories(
+        memory, page=1, page_size=20, project="alpha", pinned_first=True))
+    assert in_project == ["p3", "q1", "r3"]
+    window = parse_created_window(_iso_days_ago(6), None)
+    dated = service.list_memories(
+        memory, page=1, page_size=20, created_window=window, pinned_first=True)
+    assert _ids(dated) == ["p2", "p3", "q1", "r1"]
+    assert dated["total_items"] == 4
+    assert dated["pinned_total"] == 2
+
+
+def test_pinned_first_false_or_omitted_keeps_store_order():
+    service, memory = _pinned_order_service()
+    omitted = service.list_memories(memory, page=1, page_size=20)
+    explicit = service.list_memories(
+        memory, page=1, page_size=20, pinned_first=False)
+    assert _ids(omitted) == list(_pinned_order_records())
+    assert _ids(explicit) == _ids(omitted)
+
+
+def test_pinned_first_sort_without_pinned_first_is_unchanged():
+    service, memory = _pinned_order_service()
+    page = service.list_memories(memory, page=1, page_size=20, sort="created_asc")
+    assert _ids(page) == ["r2", "p1", "p3", "q1", "p2", "r1", "r3"]
+
+
+def test_pinned_total_counts_approved_pins_across_all_pages():
+    service, memory = _pinned_order_service()
+    page = service.list_memories(memory, page=1, page_size=1, pinned_first=True)
+    assert page["pinned_total"] == 3
+    assert page["total_items"] == 7
+
+
+def test_pinned_total_is_zero_without_pins_and_respects_filters():
+    service, memory = _pinned_order_service({
+        "r1": {"id": "r1", "memory": "plain", "metadata": {}},
+    })
+    empty = service.list_memories(memory, page=1, page_size=20, pinned_first=True)
+    assert empty["pinned_total"] == 0
+    service, memory = _pinned_order_service()
+    assert service.list_memories(memory, page=1, page_size=20)["pinned_total"] == 3
+    assert service.list_memories(
+        memory, page=1, page_size=20, project="alpha")["pinned_total"] == 1
+    assert service.list_memories(
+        memory, page=1, page_size=20, type="procedure")["pinned_total"] == 1
+
+
+def test_pinned_total_honours_pinned_filter():
+    service, memory = _pinned_order_service()
+    approved = service.list_memories(
+        memory, page=1, page_size=1, pinned="true", pinned_first=True)
+    assert approved["total_items"] == 3
+    assert approved["pinned_total"] == 3
+    pending = service.list_memories(
+        memory, page=1, page_size=20, pinned="pending", pinned_first=True)
+    assert _ids(pending) == ["q1"]
+    assert pending["pinned_total"] == 0
+
+
+def test_pinned_first_reads_postgres_fallback_rows():
+    service = _make_admin_service()
+    memory = _FakeMemory()
+    memory.get_all = lambda *args, **kwargs: []
+    fallback_rows = [
+        ("pg-plain", {"data": "plain", "user_id": "u1",
+                      "created_at": "2026-01-01T00:00:00Z"}),
+        ("pg-pending", {"data": "pending", "user_id": "u1", "pinned": "pending",
+                        "created_at": "2026-03-01T00:00:00Z"}),
+        ("pg-approved", {"data": "approved", "user_id": "u1", "pinned": True,
+                         "created_at": "2026-02-01T00:00:00Z"}),
+    ]
+    service._postgres_fallback_query = MagicMock(return_value=fallback_rows)
+    memory.get_all = lambda *a, **k: []
+    page = service.list_memories(memory, page=1, page_size=20, pinned_first=True)
+    assert _ids(page) == ["pg-approved", "pg-pending", "pg-plain"]
+    assert page["pinned_total"] == 1
+
+
+# -----------------------------------------------------------------------
+# list_memories(visited=...): visit filter before paging
+# -----------------------------------------------------------------------
+
+
+class _CountingVisitStore(VisitStore):
+    """VisitStore that records every batched aggregate read."""
+
+    def __init__(self) -> None:
+        super().__init__(path=":memory:")
+        self.batch_calls: list[list[str]] = []
+
+    def get_aggregates_for_memories(self, memory_ids):
+        ids = list(memory_ids)
+        self.batch_calls.append(ids)
+        return super().get_aggregates_for_memories(ids)
+
+
+def _visited_service(
+    records: dict[str, dict[str, Any]] | None = None,
+    visits: tuple[str, ...] = (),
+) -> tuple[AdminService, Any, _CountingVisitStore]:
+    store = _CountingVisitStore()
+    for memory_id in visits:
+        store.record_visit(memory_id, reason="detail_open")
+    service = AdminService(visit_store=store)
+    memory = _CorpusMemory()
+    memory.records = records if records is not None else _pinned_order_records()
+    store.batch_calls.clear()
+    return service, memory, store
+
+
+def test_visited_filter_keeps_visited_or_never_visited_before_paging():
+    service, memory, _ = _visited_service(visits=("p2", "r1"))
+    visited = service.list_memories(memory, page=1, page_size=20, visited="visited")
+    assert _ids(visited) == ["p2", "r1"]
+    assert visited["total_items"] == 2
+    never = service.list_memories(memory, page=1, page_size=20, visited="never")
+    assert _ids(never) == ["p1", "p3", "q1", "r2", "r3"]
+    assert never["total_items"] == 5
+    assert never["total_pages"] == 1
+
+
+def test_visited_omitted_keeps_every_row():
+    service, memory, _ = _visited_service(visits=("p2",))
+    omitted = service.list_memories(memory, page=1, page_size=20)
+    assert _ids(omitted) == list(_pinned_order_records())
+    assert omitted["total_items"] == 7
+
+
+def test_visited_filter_combines_with_project_window_and_pinned_first():
+    service, memory, _ = _visited_service(visits=("p3", "q1", "p2"))
+    window = parse_created_window(_iso_days_ago(6), None)
+    visited = service.list_memories(
+        memory, page=1, page_size=20, project="alpha",
+        created_window=window, pinned_first=True, visited="visited",
+    )
+    assert _ids(visited) == ["p3", "q1"]
+    assert visited["total_items"] == 2
+    assert visited["pinned_total"] == 1
+    # r3 is undated, so the created window drops it: no unvisited row remains.
+    empty = service.list_memories(
+        memory, page=1, page_size=20, project="alpha",
+        created_window=window, pinned_first=True, visited="never",
+    )
+    assert _ids(empty) == []
+    assert empty["total_items"] == 0
+    assert empty["pinned_total"] == 0
+    never_in_project = service.list_memories(
+        memory, page=1, page_size=20, project="alpha",
+        pinned_first=True, visited="never",
+    )
+    assert _ids(never_in_project) == ["r3"]
+    assert never_in_project["pinned_total"] == 0
+
+
+def test_visited_filter_pinned_total_counts_only_visited_pins():
+    service, memory, _ = _visited_service(visits=("p2", "r1"))
+    page = service.list_memories(memory, page=1, page_size=1, visited="visited")
+    assert page["total_items"] == 2
+    assert page["pinned_total"] == 1
+    assert page["total_pages"] == 2
+
+
+def test_visited_filter_page_boundaries_follow_filtered_rows():
+    service, memory, _ = _visited_service(visits=("p2", "r1"))
+    pages = [
+        _ids(service.list_memories(
+            memory, page=number, page_size=2, visited="never"))
+        for number in (1, 2, 3, 4)
+    ]
+    assert pages == [["p1", "p3"], ["q1", "r2"], ["r3"], []]
+
+
+def test_visited_filter_batches_one_aggregate_read_over_all_candidates():
+    service, memory, store = _visited_service(visits=("p2",))
+    service.list_memories(memory, page=1, page_size=2, visited="never")
+    assert len(store.batch_calls) == 1
+    assert sorted(store.batch_calls[0]) == sorted(_pinned_order_records())
+
+
+def test_visited_absent_reads_aggregates_for_the_page_only():
+    service, memory, store = _visited_service(visits=("p2",))
+    service.list_memories(memory, page=1, page_size=2)
+    assert store.batch_calls == [["p1", "p2"]]
+
+
+def test_visited_filter_applies_on_postgres_fallback_path():
+    memory = _EmptyGetAllMemory()
+    store = _CountingVisitStore()
+    store.record_visit("pg-approved", reason="detail_open")
+    service = AdminService(visit_store=store)
+    service._postgres_fallback_query = MagicMock(return_value=[
+        ("pg-plain", {"data": "plain", "user_id": "u"}),
+        ("pg-approved", {"data": "approved", "user_id": "u", "pinned": True}),
+    ])
+    visited = service.list_memories(
+        memory, page=1, page_size=20, visited="visited", pinned_first=True)
+    assert _ids(visited) == ["pg-approved"]
+    assert visited["pinned_total"] == 1
+    never = service.list_memories(memory, page=1, page_size=20, visited="never")
+    assert _ids(never) == ["pg-plain"]
+
+
+def test_visited_filter_handles_more_than_one_thousand_candidates():
+    records = {
+        f"bulk-{index:04d}": {
+            "id": f"bulk-{index:04d}",
+            "memory": f"row {index}",
+            "metadata": {"type": "decision"},
+        }
+        for index in range(1100)
+    }
+    service, memory, store = _visited_service(
+        records=records,
+        visits=("bulk-0007", "bulk-0999", "bulk-1099"),
+    )
+    visited = service.list_memories(memory, page=1, page_size=100, visited="visited")
+    assert visited["total_items"] == 3
+    assert sorted(_ids(visited)) == ["bulk-0007", "bulk-0999", "bulk-1099"]
+    assert len(store.batch_calls) == 1
+    assert len(store.batch_calls[0]) == 1100
+
+
+def test_visit_store_batched_aggregates_chunk_the_id_list(monkeypatch):
+    from services import visit_store as visit_store_module
+
+    monkeypatch.setattr(visit_store_module, "_AGGREGATE_ID_CHUNK_SIZE", 400)
+    store = VisitStore(path=":memory:")
+    store.record_visit("chunk-0003", reason="detail_open")
+    store.record_visit("chunk-0003", reason="edit_save")
+    store.record_visit("chunk-1150", reason="detail_open")
+    statements: list[str] = []
+    connection = store._open()
+    connection.set_trace_callback(statements.append)
+    try:
+        aggregates = store.get_aggregates_for_memories(
+            [f"chunk-{index:04d}" for index in range(1200)]
+        )
+    finally:
+        connection.set_trace_callback(None)
+    selects = [sql for sql in statements if sql.lstrip().startswith("SELECT memory_id")]
+    assert len(selects) == 3
+    assert aggregates["chunk-0003"].total_visits == 2
+    assert aggregates["chunk-1150"].total_visits == 1
+    assert aggregates["chunk-0004"].total_visits == 0
+    assert len(aggregates) == 1200

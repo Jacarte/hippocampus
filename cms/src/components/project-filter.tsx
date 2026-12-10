@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useId, useState } from 'react'
-import { adminApi } from '../lib/api/admin.ts'
-import type { ProjectSummary } from '../lib/api/types.ts'
+import { useId, useState } from 'react'
+import { useProjectList } from '../lib/project-list.ts'
 import { projectNameOf, projectOptionLabel, shortProjectHash } from '../lib/project.ts'
 
 type ProjectFilterProps = {
@@ -16,23 +15,10 @@ type ProjectFilterProps = {
  * the value is the hash.
  */
 export function ProjectFilter({ value, onChange }: ProjectFilterProps) {
-  const [projects, setProjects] = useState<ProjectSummary[]>([])
+  const { projects, reload: loadProjects } = useProjectList()
   const [editing, setEditing] = useState(false)
   const [text, setText] = useState('')
   const listId = useId()
-
-  const loadProjects = useCallback(() => {
-    adminApi
-      .listProjects()
-      .then((list) => setProjects(list))
-      .catch(() => {
-        // Without the list the filter still shows the selected hash; typing cannot match a name.
-      })
-  }, [])
-
-  useEffect(() => {
-    loadProjects()
-  }, [loadProjects])
 
   const selected = projects.find((project) => project.hash === value)
   const selectedText = selected ? projectOptionLabel(selected) : value === '' ? '' : shortProjectHash(value)
@@ -49,7 +35,7 @@ export function ProjectFilter({ value, onChange }: ProjectFilterProps) {
 
   return (
     <>
-      <label className="filter-field">
+      <label className="filter-field filter-field--project">
         <span className="field-label">Project</span>
         <input
           type="text"

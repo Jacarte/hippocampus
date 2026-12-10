@@ -2592,3 +2592,39 @@ def test_query_capabilities_does_not_advertise_decay(
         "semantic": True,
         "rerank": False,
     }
+
+
+def test_ensure_admin_tables_logs_and_continues_when_schema_creation_fails(
+    monkeypatch: MonkeyPatch, caplog: LogCaptureFixture
+) -> None:
+    import server
+
+    def unreachable() -> None:
+        raise RuntimeError("database down")
+
+    monkeypatch.setattr(server, "ensure_rework_schema", unreachable)
+    with caplog.at_level(logging.ERROR):
+        server.ensure_admin_tables()
+    assert "rework tables could not be created at startup" in caplog.text
+
+
+def test_ensure_admin_tables_creates_merge_tables_even_when_rework_fails(
+    monkeypatch: MonkeyPatch, caplog: LogCaptureFixture
+) -> None:
+    import server
+
+    merge_calls: list[str] = []
+
+    def rework_down() -> None:
+        raise RuntimeError("database down")
+
+    def merge_up(*args: object, **kwargs: object) -> None:
+        merge_calls.append("merge")
+
+    monkeypatch.setattr(server, "ensure_rework_schema", rework_down)
+    monkeypatch.setattr(server, "ensure_merge_schema", merge_up)
+    with caplog.at_level(logging.ERROR):
+        server.ensure_admin_tables()
+    assert merge_calls == ["merge"]
+    assert "rework tables could not be created at startup" in caplog.text
+    assert "merge tables could not be created at startup" not in caplog.text

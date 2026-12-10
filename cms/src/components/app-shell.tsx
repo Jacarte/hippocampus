@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
 import { adminApi } from '../lib/api/admin.ts'
 import { getBackendDisplayUrl } from '../lib/config.ts'
+import { WhoAmI } from './who-am-i.tsx'
 
 type BackendState = 'loading' | 'ready' | 'offline'
 
@@ -9,6 +10,8 @@ const navigation = [
   { to: '/worklist', label: 'Worklist' },
   { to: '/library', label: 'Library' },
   { to: '/pins', label: 'Pins' },
+  { to: '/projects', label: 'Projects' },
+  { to: '/rework', label: 'Rework' },
   { to: '/add', label: 'Add' },
 ]
 
@@ -60,6 +63,8 @@ export function AppShell() {
             </NavLink>
           ))}
         </nav>
+
+        <WhoAmI />
 
         <div className="backend-pill" aria-live="polite">
           <span className="backend-dot" data-state={backendState} aria-hidden="true" />

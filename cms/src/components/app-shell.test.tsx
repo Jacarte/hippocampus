@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import '@testing-library/jest-dom/vitest'
 
@@ -8,12 +8,14 @@ import { AppShell } from './app-shell.tsx'
 vi.mock('../lib/api/admin.ts', () => ({
   adminApi: {
     getHealth: vi.fn(),
+    listScopes: vi.fn(),
   },
 }))
 
 import { adminApi } from '../lib/api/admin.ts'
 
 const getHealthMock = vi.mocked(adminApi.getHealth)
+const listScopesMock = vi.mocked(adminApi.listScopes)
 
 function LocationProbe() {
   const location = useLocation()
@@ -39,6 +41,8 @@ describe('AppShell rail and search', () => {
   beforeEach(() => {
     getHealthMock.mockReset()
     getHealthMock.mockResolvedValue({ status: 'ok' })
+    listScopesMock.mockReset()
+    listScopesMock.mockResolvedValue({ users: [], agents: [], runs: [], projects: [] })
   })
 
   it('exposes Worklist, Library, Pins and Add as the primary navigation', () => {
@@ -48,7 +52,7 @@ describe('AppShell rail and search', () => {
     expect(screen.getByRole('link', { name: 'Worklist' })).toHaveAttribute('href', '/worklist')
     expect(screen.getByRole('link', { name: 'Library' })).toHaveAttribute('href', '/library')
     expect(screen.getByRole('link', { name: 'Pins' })).toHaveAttribute('href', '/pins')
-    expect(screen.getByRole('link', { name: 'Add' })).toHaveAttribute('href', '/add')
+    expect(within(navigation).getByRole('link', { name: 'Add' })).toHaveAttribute('href', '/add')
     expect(navigation).toContainElement(screen.getByRole('link', { name: 'Library' }))
   })
 

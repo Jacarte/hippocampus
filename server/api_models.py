@@ -460,6 +460,10 @@ class AdminProjectEntry(AdminProjectRef):
     """One row of ``GET /admin/projects`` (and the reply to rename/reset)."""
 
     count: int = Field(ge=0, description="Memories under this project hash.")
+    project_id: str | None = Field(
+        default=None,
+        description="Git project_id seen on this hash's memories; null when none is known.",
+    )
 
 
 class AdminProjectAliasRequest(BaseModel):
@@ -508,6 +512,11 @@ class AdminMemoryListResponse(BaseModel):
     page_size: int = Field(ge=1, description="Number of items per page.")
     total_items: int = Field(ge=0, description="Total number of matching memories across all pages.")
     total_pages: int = Field(ge=0, description="Total number of pages.")
+    pinned_total: int = Field(
+        default=0,
+        ge=0,
+        description="Approved pins matching the filters across all pages.",
+    )
 
 
 class AdminMemoryCreateRequest(BaseModel):
