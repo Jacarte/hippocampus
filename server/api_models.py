@@ -109,6 +109,14 @@ class RetrieveRequest(BaseModel):
             "It is never forwarded to the memory store as a filter."
         ),
     )
+    purpose: Literal["pinned"] | None = Field(
+        default=None,
+        description=(
+            "'pinned' marks a fetch of pinned memories: the semantic threshold "
+            "is lowered to 0.0 and retrieval metrics are skipped. Events carry "
+            "it as 'purpose'. It is never forwarded to the memory store as a filter."
+        ),
+    )
 
     @model_validator(mode="after")
     def promote_nested_entity_ids(self) -> "RetrieveRequest":
@@ -393,6 +401,13 @@ class AdminAuditInfo(BaseModel):
     )
 
 
+PinnedState = Literal[True, "pending"] | None
+"""Pin state read from ``metadata.pinned``: approved, requested, or not pinned."""
+
+AdminPinDecision = Literal["approve", "reject", "unpin"]
+"""Admin decision applied by ``POST /admin/memories/{memory_id}/pin``."""
+
+
 class AdminMemoryListItem(BaseModel):
     """A single memory entry in the paginated admin list response."""
 
@@ -403,6 +418,10 @@ class AdminMemoryListItem(BaseModel):
     metadata: dict[str, Any] | None = Field(
         default=None,
         description="Arbitrary metadata attached to the memory.",
+    )
+    pinned: PinnedState = Field(
+        default=None,
+        description="Pin state from metadata.pinned: true, 'pending', or null.",
     )
     popularity: AdminPopularityInfo = Field(
         description="Visit-based popularity raw fields.",
@@ -460,6 +479,10 @@ class AdminMemoryDetailResponse(BaseModel):
     metadata: dict[str, Any] | None = Field(
         default=None, description="Arbitrary metadata attached to the memory."
     )
+    pinned: PinnedState = Field(
+        default=None,
+        description="Pin state from metadata.pinned: true, 'pending', or null.",
+    )
     popularity: AdminPopularityInfo = Field(
         description="Visit-based popularity raw fields.",
     )
@@ -510,6 +533,14 @@ class AdminMemoryCopyResponse(BaseModel):
     )
     impersonated_by: str = Field(
         default="admin", description="Always ``\"admin\"`` for admin-endpoint copies."
+    )
+
+
+class AdminMemoryPinRequest(BaseModel):
+    """Request body for ``POST /admin/memories/{memory_id}/pin``."""
+
+    decision: AdminPinDecision = Field(
+        description="``approve`` pins the memory; ``reject`` and ``unpin`` clear the pin.",
     )
 
 

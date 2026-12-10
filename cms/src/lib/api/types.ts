@@ -19,12 +19,22 @@ export type PaginationInput = {
   pageSize?: number
 }
 
+/** Pin metadata written by the backend: `true` once approved, `'pending'` while awaiting approval. */
+export type PinState = true | 'pending'
+
+/** `pinned` list filter accepted by `GET /admin/memories`. */
+export type PinnedFilter = 'true' | 'pending'
+
+/** Decision accepted by `POST /admin/memories/{memory_id}/pin`. */
+export type PinDecision = 'approve' | 'reject' | 'unpin'
+
 export type AdminMemoryFilters = PaginationInput & {
   scope?: ScopeKind
   scopeId?: string
   query?: string
   type?: string
   project?: string
+  pinned?: PinnedFilter
 }
 
 export type PopularitySummary = {
@@ -91,6 +101,10 @@ export type UpdateAdminMemoryRequest = {
 export type CopyAdminMemoryRequest = {
   target_scope: ScopeKind
   target_scope_id: string
+}
+
+export type SetPinnedRequest = {
+  decision: PinDecision
 }
 
 export type VisitMemoryRequest = {

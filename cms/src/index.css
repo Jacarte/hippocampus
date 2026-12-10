@@ -587,6 +587,16 @@ button {
   color: var(--color-accent-cyan, #63b3ef);
 }
 
+.pin-tag {
+  border-color: rgba(246, 201, 14, 0.4);
+  background: rgba(246, 201, 14, 0.12);
+  color: #f6c90e;
+}
+
+.pin-tag.is-pending {
+  border-style: dashed;
+}
+
 .anchor-tag {
   border-color: rgba(255, 193, 7, 0.35);
   background: rgba(255, 193, 7, 0.1);

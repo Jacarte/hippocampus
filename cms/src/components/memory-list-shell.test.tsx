@@ -8,6 +8,7 @@ import '@testing-library/jest-dom/vitest'
 
 import { AppShell } from './app-shell.tsx'
 import { MemoryListShell } from './memory-list-shell.tsx'
+import type { PinnedFilter } from '../lib/api/types.ts'
 import type { AdminMemoryListResponse, AdminMemorySummary } from '../lib/api/types.ts'
 
 // Stub every method on `adminApi`. The render-fidelity test only drives
@@ -22,6 +23,7 @@ vi.mock('../lib/api/admin.ts', () => ({
     createMemory: vi.fn(),
     updateMemory: vi.fn(),
     copyMemory: vi.fn(),
+    setPinned: vi.fn(),
     recordVisit: vi.fn(),
     deleteMemory: vi.fn(),
     deleteEmptyMemories: vi.fn(),
@@ -82,10 +84,11 @@ function renderShell(
   scope: 'user' | 'agent' | 'run' = 'user',
   scopeId = 'alice',
   onTotalCount?: (count: number) => void,
+  pinned?: PinnedFilter,
 ) {
   return render(
     <MemoryRouter>
-      <MemoryListShell scope={scope} scopeId={scopeId} onTotalCount={onTotalCount} />
+      <MemoryListShell scope={scope} scopeId={scopeId} onTotalCount={onTotalCount} pinned={pinned} />
     </MemoryRouter>,
   )
 }
@@ -383,3 +386,63 @@ describe('MemoryListShell count-to-grid integration', () => {
     expect(onTotalCount).toHaveBeenCalledWith(47)
   })
 })
+
+describe('MemoryListShell pin badge and pinned filter', () => {
+  beforeEach(() => {
+    listMemoriesMock.mockReset()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('shows a pinned badge for approved pins and a pending badge for pending pins, beside the type badge', async () => {
+    const approved = makeSummary({
+      memory_id: 'mem-approved',
+      content: 'Approved pin.',
+      metadata: { type: 'decision', pinned: true },
+    })
+    const pending = makeSummary({
+      memory_id: 'mem-pending',
+      content: 'Pending pin.',
+      metadata: { type: 'procedure', pinned: 'pending' },
+    })
+    const plain = makeSummary({
+      memory_id: 'mem-plain',
+      content: 'Unpinned memory.',
+      metadata: { type: 'stable-fact' },
+    })
+    listMemoriesMock.mockResolvedValueOnce(makeListResponse([approved, pending, plain]))
+
+    renderShell()
+
+    const pinnedBadge = await screen.findByText('pinned')
+    expect(pinnedBadge).toHaveClass('pin-tag')
+    expect(pinnedBadge.previousElementSibling).toHaveTextContent('decision')
+
+    const pendingBadge = screen.getByText('pending')
+    expect(pendingBadge).toHaveClass('pin-tag', 'is-pending')
+    expect(pendingBadge.previousElementSibling).toHaveTextContent('procedure')
+
+    // Exactly two pin badges: the unpinned card must not get one.
+    expect(screen.getAllByText(/^(pinned|pending)$/)).toHaveLength(2)
+  })
+
+  it('sends the pinned filter to the list endpoint and omits it when unset', async () => {
+    listMemoriesMock.mockResolvedValue(makeListResponse([]))
+
+    const { unmount } = renderShell('user', 'alice', undefined, 'pending')
+    await waitFor(() => {
+      expect(listMemoriesMock).toHaveBeenCalledTimes(1)
+    })
+    expect(listMemoriesMock.mock.calls[0]?.[0]?.pinned).toBe('pending')
+    unmount()
+
+    renderShell('user', 'alice')
+    await waitFor(() => {
+      expect(listMemoriesMock).toHaveBeenCalledTimes(2)
+    })
+    expect(listMemoriesMock.mock.calls[1]?.[0]?.pinned).toBeUndefined()
+  })
+})
+

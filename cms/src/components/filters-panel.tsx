@@ -1,20 +1,29 @@
 import { useEffect, useRef, useState } from 'react'
 import { Panel } from './panel.tsx'
 import { adminApi } from '../lib/api/admin.ts'
-import type { ScopeKind } from '../lib/api/types.ts'
+import type { PinnedFilter, ScopeKind } from '../lib/api/types.ts'
 
 const MEMORY_TYPES = ['', 'stable-fact', 'decision', 'procedure', 'problem-fix'] as const
+
+/** Option values for the Pinned select; empty string means no pin filter. */
+const PINNED_OPTIONS: ReadonlyArray<{ value: PinnedFilter | ''; label: string }> = [
+  { value: '', label: 'All' },
+  { value: 'pending', label: 'pending' },
+  { value: 'true', label: 'pinned' },
+]
 
 type FiltersPanelProps = {
   onScopeChange: (scope: ScopeKind, scopeId: string) => void
   onQueryChange: (query: string) => void
   onTypeChange: (type: string) => void
   onProjectChange: (project: string) => void
+  onPinnedChange: (pinned: PinnedFilter | undefined) => void
   type?: string
   project?: string
+  pinned?: PinnedFilter
 }
 
-export function FiltersPanel({ onScopeChange, onQueryChange, onTypeChange, onProjectChange, type: propType, project: propProject }: FiltersPanelProps) {
+export function FiltersPanel({ onScopeChange, onQueryChange, onTypeChange, onProjectChange, onPinnedChange, type: propType, project: propProject, pinned }: FiltersPanelProps) {
   const [search, setSearch] = useState('')
   const [typeValue, setTypeValue] = useState(propType ?? '')
   const [scopeFilters, setScopeFilters] = useState<Record<string, string>>({
@@ -62,6 +71,10 @@ export function FiltersPanel({ onScopeChange, onQueryChange, onTypeChange, onPro
     onTypeChange(value)
   }
 
+  const handlePinnedChange = (value: string) => {
+    onPinnedChange(PINNED_OPTIONS.find((option) => option.value === value)?.value || undefined)
+  }
+
   const handleScopeChange = (key: string, value: string) => {
     setScopeFilters({ user: '', agent: '', run: '', [key]: value })
     debouncedCallback(() => onScopeChange(key as ScopeKind, value))
@@ -80,6 +93,7 @@ export function FiltersPanel({ onScopeChange, onQueryChange, onTypeChange, onPro
     setProject('')
     onQueryChange('')
     onTypeChange('')
+    onPinnedChange(undefined)
     onScopeChange('user', '')
     onProjectChange('')
   }
@@ -114,6 +128,18 @@ export function FiltersPanel({ onScopeChange, onQueryChange, onTypeChange, onPro
           >
             {MEMORY_TYPES.map((t) => (
               <option key={t} value={t}>{t || 'All'}</option>
+            ))}
+          </select>
+        </label>
+        <label className="field-stack">
+          <span className="field-label">Pinned</span>
+          <select
+            className="control-select"
+            value={pinned ?? ''}
+            onChange={(e) => handlePinnedChange(e.target.value)}
+          >
+            {PINNED_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>{option.label}</option>
             ))}
           </select>
         </label>

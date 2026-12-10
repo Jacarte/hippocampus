@@ -1,0 +1,621 @@
+{
+  "title": "Mem0 — Pinned",
+  "uid": "mem0-pinned",
+  "version": 1,
+  "schemaVersion": 39,
+  "refresh": "5m",
+  "editable": true,
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "timepicker": {},
+  "tags": [
+    "mem0",
+    "pinned",
+    "postgres",
+    "loki"
+  ],
+  "links": [
+    {
+      "type": "dashboards",
+      "title": "Mem0 dashboards",
+      "tags": [
+        "mem0"
+      ],
+      "asDropdown": true,
+      "includeVars": false,
+      "keepTime": true,
+      "icon": "external link",
+      "targetBlank": false,
+      "tooltip": "",
+      "url": ""
+    }
+  ],
+  "templating": {
+    "list": []
+  },
+  "annotations": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "text",
+      "title": "How to read this dashboard",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 9
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "### How to read this dashboard\n**What this dashboard answers:** how many memories are pinned, how many are waiting for approval, and how often the plugin fetches pinned memories and what they return.\n\n* **Pinned memories** are rows in `public.mem0_memories` whose `payload.pinned` is `true` (approved) or `pending` (requested, not yet approved). Read from Postgres (datasource *Mem0 Postgres (read-only)*, role `grafana_ro`, columns `id` and `payload` only). Pinned rows are ordinary memories otherwise, and they are counted in the other Decay panels too.\n* **Pinned fetches** are `query_event` lines with `purpose=\"pinned\"`. The plugin sends them when it loads the pinned memories into the agent's context. Read from Loki (`mem0-server` stdout). They are excluded from the Query Misses and Hot Memories dashboards. One pinned load sends three `query_event` lines (project pins, global pins, overview); the Loki panels count only the project-pins request, so each load counts once.\n* The Postgres panels show the **corpus** (what is stored now). The Loki panels show **fetch traffic** (what the plugin asked for). Neither shows the exact text the agent received.\n* Memory text in the table is the current text, first 120 characters. Global scope = `user_id` ending in `:global`.\n\n**What to look for**\n- *Pending* above zero for a long time = requests waiting for approval; check the *Oldest pending age*.\n- *Empty-fetch rate* near 100% = nothing is approved yet, or the pinned query does not match the pins (see the pinned table and rows returned).\n- *Rows returned* at the dashed cap line (5 per scope) = more pins than the plugin loads; the extra pins (oldest first) are dropped from the context.\n- No Loki panel data while pins exist = Alloy does not carry the `purpose` label yet (see `monitoring/README.md`).\n"
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Approved pinned memories",
+      "description": "Memories with `payload.pinned = true` (approved) in Postgres, all users and projects.\n\n**Read:** the number of pins the plugin can load into agent context.\n\n**Look for:** growth after approvals; 0 = nothing approved yet.\n\n**Example:** 12 approved pins across 3 projects.",
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "mem0-pg"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "mem0-pg"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT count(*) AS approved FROM public.mem0_memories WHERE payload->>'pinned' = 'true'"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "auto",
+        "orientation": "auto"
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Pending pin requests",
+      "description": "Memories with `payload.pinned = pending`: requests waiting for approval (not loaded by the plugin yet).\n\n**Read:** requests in the queue.\n\n**Look for:** a number that keeps growing; nothing is reviewing requests.\n\n**Example:** 4 pending = four memories waiting for a decision in the CMS.",
+      "gridPos": {
+        "x": 6,
+        "y": 9,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "mem0-pg"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "mem0-pg"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT count(*) AS pending FROM public.mem0_memories WHERE payload->>'pinned' = 'pending'"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "auto",
+        "orientation": "auto"
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Oldest pending request (days)",
+      "description": "Age in days of the oldest pending pin request, from `created_at` (edits do not reset it). 0 = no pending requests.\n\n**Read:** how long the oldest request has waited.\n\n**Look for:** above 7 days = the review queue is being ignored.\n\n**Example:** 9.5 = a request has waited nine and a half days.",
+      "gridPos": {
+        "x": 12,
+        "y": 9,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "mem0-pg"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "mem0-pg"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT COALESCE(round((EXTRACT(EPOCH FROM now() - min((payload->>'created_at')::timestamptz)) / 86400)::numeric, 1), 0) AS oldest_pending_days FROM public.mem0_memories WHERE payload->>'pinned' = 'pending'"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "d",
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "auto",
+        "orientation": "auto"
+      }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Pinned in global scope",
+      "description": "Approved or pending memories whose `user_id` ends in `:global` (the global scope id). Global pins are loaded for every project on each pinned load, in their own 5 slots.\n\n**Read:** how many pins are not tied to one project.\n\n**Look for:** a few global pins are normal; more than 5 approved global pins = the extra ones are never loaded (5 per scope). Global pins do not take recall slots.\n\n**Example:** 2 = two memories pinned for all projects.",
+      "gridPos": {
+        "x": 18,
+        "y": 9,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "mem0-pg"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "mem0-pg"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT count(*) AS global_pinned FROM public.mem0_memories WHERE payload->>'user_id' LIKE '%:global' AND payload->>'pinned' IN ('true', 'pending')"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "auto",
+        "orientation": "auto"
+      }
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "Pinned memories per project",
+      "description": "Approved and pending pins grouped by project (name from `payload.project_id`, same lookup as the Decay dashboard). `global` = `user_id` ending in `:global`.\n\n**Read:** `approved` = loaded by the plugin; `pending` = waiting for approval.\n\n**Look for:** one project holding most pins (check it is intended); `unknown <hash>` = a project with no readable name.\n\n**Example:** `gluepay-core` with 5 approved and 1 pending.",
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "mem0-pg"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "mem0-pg"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "WITH names AS (\n  SELECT DISTINCT substr(encode(sha256(convert_to(payload->>'project_id','UTF8')),'hex'),1,24) AS h,\n    replace(payload->>'project_id','git:github.com/','') AS n\n  FROM public.mem0_memories WHERE payload->>'project_id' IS NOT NULL\n  UNION ALL SELECT * FROM (VALUES\n    ('275394e48903', 'herdr:sr-diff (ws)'),\n    ('434891ed1789', 'herdr:sr-report (ws)'),\n    ('eb0814a5d17f', 'herdr:sr-tools (ws)'),\n    ('88bcb4fe2bd8', 'herdr:bump2 (ws)'),\n    ('755fe80ece18', 'herdr:gomk (ws)'),\n    ('97acf0a98fa4', 'herdr:guardport (ws)'),\n    ('2d94084b266e', 'herdr:integration (ws)'),\n    ('bcd3429f8a16', 'herdr:modci (ws)'),\n    ('448895a6d5ac', 'herdr:shimscopy (ws)'),\n    ('9e2b1868701e', 'herdr:integration (ws)'),\n    ('05278a599f07', 'herdr:w-code (ws)'),\n    ('fc700ecb4882', 'pi-agent (cwd)'),\n    ('923bcd4cf93d', 'allas (cwd)'),\n    ('555a4ffaff2f', 'cash-k8s-config (cwd)'),\n    ('0040bb1858da', 'coi (cwd)'),\n    ('9aa971732b6a', 'developer-center (cwd)'),\n    ('dae292795937', 'discovery-mapper (cwd)'),\n    ('00d792601d6e', 'gluepay-auditchain (cwd)'),\n    ('4eb5d5cbb791', 'gluepay-core (cwd)'),\n    ('4f10dad44950', 'gluepay-core-ws-alloc (cwd)'),\n    ('7015f7d7a158', 'gluepay-events (cwd)'),\n    ('2b2293786574', 'gluepay-genskel (cwd)'),\n    ('939e8dc51427', 'gluepay-genskel-profiles (cwd)'),\n    ('608c92187fc2', 'gluepay-go (cwd)'),\n    ('1d9d5cd0fc7a', 'gluepay-kafka-proxy (cwd)'),\n    ('55beee9bb38d', 'hippocampus (cwd)'),\n    ('8d03a0034d28', 'pepi-eval-tasks (cwd)'),\n    ('1ce8cbeb3798', 'profiles2 (cwd)'),\n    ('73d9be7cf4f5', 'routing-service (cwd)'),\n    ('494e3eb7fdb0', 'routing-service-wt-auto-promote (cwd)'),\n    ('ea3954e908fd', 'salesforce-integration (cwd)'),\n    ('388bb2f2a2c7', 'schema (cwd)'),\n    ('e20637131d7f', 'sharing-pretty (cwd)'),\n    ('1ff29d668d37', 'workflows (cwd)'),\n    ('7cae04f2fb69', 'gkp-refresh (cwd)'),\n    ('bc16ed50d94a', 'pepi-eval-tasks (wt 5644)'),\n    ('879ae2bba2d0', 'pepi-eval-tasks (wt 58eb)'),\n    ('eee786b5a820', 'pepi-eval-tasks (wt 6106)'),\n    ('a24c01066757', 'pepi-eval-tasks (wt 91d8)'),\n    ('bb2301fda31d', 'pepi-eval-tasks (wt 9687)'),\n    ('f914736e8c14', 'pepi-eval-tasks (wt a4b6)'),\n    ('acca3a0273c1', 'pepi-eval-tasks (wt e380)'),\n    ('93cccb529197', 'avanza (cwd)')\n  ) AS legacy(h, n)\n), p AS (\n  SELECT payload, CASE WHEN payload->>'user_id' LIKE '%:global' THEN '(global)'\n    ELSE COALESCE(substring(payload->>'user_id' from ':project:(.*)$'), '(none)') END AS prj\n  FROM public.mem0_memories WHERE payload->>'pinned' IN ('true', 'pending')\n)\nSELECT CASE WHEN prj = '(global)' THEN 'global' ELSE COALESCE((SELECT n FROM names WHERE h = prj LIMIT 1), 'unknown ' || prj) END AS project,\n  count(*) FILTER (WHERE payload->>'pinned' = 'true') AS approved,\n  count(*) FILTER (WHERE payload->>'pinned' = 'pending') AS pending\nFROM p GROUP BY prj ORDER BY count(*) DESC"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      }
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "Pinned loads (range)",
+      "description": "Number of pinned loads in the selected range: one per session start. A load sends three `query_event` lines (project pins, global pins, overview); only the project-pins request is counted here.\n\n**Read:** how often sessions load the pinned memories.\n\n**Look for:** normally one per session start; 0 while approved pins exist = the plugin is not fetching or the Loki label is missing.\n\n**Example:** 30 loads in 24h from a few busy sessions.",
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 12,
+        "h": 4
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "sum(count_over_time({service=\"mem0-server\",event=\"query_event\",purpose=\"pinned\",user_id!~\".*:global\"} | json hits=\"hits\", kind=\"filters.capture_kind\" | kind=\"\" | __error__=\"\" [$__range])) or vector(0)",
+          "queryType": "instant",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "auto",
+        "orientation": "auto"
+      }
+    },
+    {
+      "id": 8,
+      "type": "stat",
+      "title": "Empty-fetch rate",
+      "description": "Share of pinned loads whose project-pins request returned 0 memories (`hits=0`) in the range. The global and overview requests are not in this rate.\n\n**Read:** 0% = every load returned project pins; 100% = no load found any.\n\n**Look for:** a high rate while approved project pins exist = the pinned query does not match them (check the threshold and the pinned table). Rate with no approved project pins is expected.\n\n**Example:** 100% with 12 approved pins = loads run but find nothing; investigate.",
+      "gridPos": {
+        "x": 12,
+        "y": 21,
+        "w": 12,
+        "h": 4
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "(sum(count_over_time({service=\"mem0-server\",event=\"query_event\",purpose=\"pinned\",user_id!~\".*:global\"} | json hits=\"hits\", kind=\"filters.capture_kind\" | kind=\"\" | __error__=\"\" | hits=0 [$__range])) or vector(0)) / sum(count_over_time({service=\"mem0-server\",event=\"query_event\",purpose=\"pinned\",user_id!~\".*:global\"} | json hits=\"hits\", kind=\"filters.capture_kind\" | kind=\"\" | __error__=\"\" [$__range]))",
+          "queryType": "instant",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "no pinned fetches"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "auto",
+        "orientation": "auto"
+      }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Pinned loads per minute",
+      "description": "Pinned loads per bucket (project-pins request only, one per session start). The panel's minimum interval is 1m, so each bar is about one minute.\n\n**Read:** bars = pinned loads; height = how many in that minute.\n\n**Look for:** bursts at session starts are normal; a steady stream with no sessions = a looping client.\n\n**Example:** 6 loads in one minute when several sessions start together.",
+      "gridPos": {
+        "x": 0,
+        "y": 25,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "sum(count_over_time({service=\"mem0-server\",event=\"query_event\",purpose=\"pinned\",user_id!~\".*:global\"} | json hits=\"hits\", kind=\"filters.capture_kind\" | kind=\"\" | __error__=\"\" [$__interval]))",
+          "queryType": "range",
+          "editorMode": "code",
+          "legendFormat": "loads"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0,
+          "noValue": "0",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 1,
+            "fillOpacity": 60,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [
+            "sum"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "interval": "1m"
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Rows returned vs cap",
+      "description": "Largest `hits` (memories the server returned) per bucket for the project-pins and the global-pins requests, against the plugin cap of 5 per scope (dashed line). The overview request is not in this panel.\n\n**Read:** each `returned` line is the most memories one request returned; the dashed `cap` line is 5, the most the plugin loads per scope.\n\n**Look for:** `returned` at 5 = the scope is full and pins beyond the 5 newest are left out; raise the cap or review the pins.\n\n**Example:** project returned 3 and global returned 5 = project pins all fit, global scope is full.",
+      "gridPos": {
+        "x": 0,
+        "y": 33,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "max_over_time({service=\"mem0-server\",event=\"query_event\",purpose=\"pinned\",user_id!~\".*:global\"} | json hits=\"hits\", kind=\"filters.capture_kind\" | kind=\"\" | __error__=\"\" | unwrap hits [$__interval])",
+          "queryType": "range",
+          "editorMode": "code",
+          "legendFormat": "project scope returned (max)"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "max_over_time({service=\"mem0-server\",event=\"query_event\",purpose=\"pinned\",user_id=~\".*:global\"} | json hits=\"hits\" | __error__=\"\" | unwrap hits [$__interval])",
+          "queryType": "range",
+          "editorMode": "code",
+          "legendFormat": "global scope returned (max)"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "vector(5)",
+          "queryType": "range",
+          "editorMode": "code",
+          "legendFormat": "cap per scope (5)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0,
+          "noValue": "0",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "C"
+            },
+            "properties": [
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    10,
+                    10
+                  ]
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "calcs": [
+            "max"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "type": "table",
+      "title": "Pinned memories",
+      "description": "Up to 200 pinned memories (pending first, then newest). Text is the current text, first 120 characters, read from Postgres.\n\n**Read:** `state` = `true` (approved) or `pending`; `project` = readable project name, `global` for global scope; `type` = memory type or `(untyped)`.\n\n**Look for:** stale or wrong pins (the text is what the agent will see); pending rows older than a week.\n\n**Example:** a `pending` row from `global` with text about an old deploy = reject or edit it in the CMS.",
+      "gridPos": {
+        "x": 0,
+        "y": 41,
+        "w": 24,
+        "h": 14
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "mem0-pg"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "mem0-pg"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "WITH names AS (\n  SELECT DISTINCT substr(encode(sha256(convert_to(payload->>'project_id','UTF8')),'hex'),1,24) AS h,\n    replace(payload->>'project_id','git:github.com/','') AS n\n  FROM public.mem0_memories WHERE payload->>'project_id' IS NOT NULL\n  UNION ALL SELECT * FROM (VALUES\n    ('275394e48903', 'herdr:sr-diff (ws)'),\n    ('434891ed1789', 'herdr:sr-report (ws)'),\n    ('eb0814a5d17f', 'herdr:sr-tools (ws)'),\n    ('88bcb4fe2bd8', 'herdr:bump2 (ws)'),\n    ('755fe80ece18', 'herdr:gomk (ws)'),\n    ('97acf0a98fa4', 'herdr:guardport (ws)'),\n    ('2d94084b266e', 'herdr:integration (ws)'),\n    ('bcd3429f8a16', 'herdr:modci (ws)'),\n    ('448895a6d5ac', 'herdr:shimscopy (ws)'),\n    ('9e2b1868701e', 'herdr:integration (ws)'),\n    ('05278a599f07', 'herdr:w-code (ws)'),\n    ('fc700ecb4882', 'pi-agent (cwd)'),\n    ('923bcd4cf93d', 'allas (cwd)'),\n    ('555a4ffaff2f', 'cash-k8s-config (cwd)'),\n    ('0040bb1858da', 'coi (cwd)'),\n    ('9aa971732b6a', 'developer-center (cwd)'),\n    ('dae292795937', 'discovery-mapper (cwd)'),\n    ('00d792601d6e', 'gluepay-auditchain (cwd)'),\n    ('4eb5d5cbb791', 'gluepay-core (cwd)'),\n    ('4f10dad44950', 'gluepay-core-ws-alloc (cwd)'),\n    ('7015f7d7a158', 'gluepay-events (cwd)'),\n    ('2b2293786574', 'gluepay-genskel (cwd)'),\n    ('939e8dc51427', 'gluepay-genskel-profiles (cwd)'),\n    ('608c92187fc2', 'gluepay-go (cwd)'),\n    ('1d9d5cd0fc7a', 'gluepay-kafka-proxy (cwd)'),\n    ('55beee9bb38d', 'hippocampus (cwd)'),\n    ('8d03a0034d28', 'pepi-eval-tasks (cwd)'),\n    ('1ce8cbeb3798', 'profiles2 (cwd)'),\n    ('73d9be7cf4f5', 'routing-service (cwd)'),\n    ('494e3eb7fdb0', 'routing-service-wt-auto-promote (cwd)'),\n    ('ea3954e908fd', 'salesforce-integration (cwd)'),\n    ('388bb2f2a2c7', 'schema (cwd)'),\n    ('e20637131d7f', 'sharing-pretty (cwd)'),\n    ('1ff29d668d37', 'workflows (cwd)'),\n    ('7cae04f2fb69', 'gkp-refresh (cwd)'),\n    ('bc16ed50d94a', 'pepi-eval-tasks (wt 5644)'),\n    ('879ae2bba2d0', 'pepi-eval-tasks (wt 58eb)'),\n    ('eee786b5a820', 'pepi-eval-tasks (wt 6106)'),\n    ('a24c01066757', 'pepi-eval-tasks (wt 91d8)'),\n    ('bb2301fda31d', 'pepi-eval-tasks (wt 9687)'),\n    ('f914736e8c14', 'pepi-eval-tasks (wt a4b6)'),\n    ('acca3a0273c1', 'pepi-eval-tasks (wt e380)'),\n    ('93cccb529197', 'avanza (cwd)')\n  ) AS legacy(h, n)\n)\nSELECT id::text AS memory_id, payload->>'pinned' AS state, COALESCE(payload->>'type', '(untyped)') AS type,\n  CASE WHEN payload->>'user_id' LIKE '%:global' THEN 'global'\n    ELSE COALESCE((SELECT n FROM names WHERE h = substring(payload->>'user_id' from ':project:(.*)$') LIMIT 1),\n      'unknown ' || COALESCE(substring(payload->>'user_id' from ':project:(.*)$'), '(none)')) END AS project,\n  left(regexp_replace(payload->>'data', '\\s+', ' ', 'g'), 120) AS memory,\n  (payload->>'created_at')::timestamptz AS created_at\nFROM public.mem0_memories WHERE payload->>'pinned' IN ('true', 'pending')\nORDER BY (payload->>'pinned' = 'pending') DESC, created_at DESC NULLS LAST LIMIT 200"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      }
+    }
+  ]
+}

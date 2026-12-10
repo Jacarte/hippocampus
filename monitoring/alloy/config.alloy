@@ -47,6 +47,7 @@ loki.process "events" {
 			user_id  = "user_id",
 			agent_id = "agent_id",
 			project  = "project",
+			purpose  = "purpose",
 		}
 	}
 
@@ -57,12 +58,13 @@ loki.process "events" {
 			user_id  = "",
 			agent_id = "",
 			project  = "",
+			purpose  = "",
 		}
 	}
 
 	// Guarantee no other label (container, stream, ...) reaches Loki.
 	stage.label_keep {
-		values = ["service", "event", "endpoint", "user_id", "agent_id", "project"]
+		values = ["service", "event", "endpoint", "user_id", "agent_id", "project", "purpose"]
 	}
 }
 

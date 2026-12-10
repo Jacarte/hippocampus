@@ -17,6 +17,7 @@ from api_models import (
     AdminMemoryDetailResponse,
     AdminMemoryListItem,
     AdminMemoryListResponse,
+    AdminMemoryPinRequest,
     AdminMemoryUpdateRequest,
     AdminMemoryVisitRequest,
     AdminMemoryVisitResponse,
@@ -101,6 +102,51 @@ def test_retrieve_request_promotes_nested_user_id_from_filters():
     )
     assert req.user_id == "javcab"
     assert req.filters == {"source": "chat"}
+
+
+def test_retrieve_request_purpose_accepts_pinned_only() -> None:
+    req = RetrieveRequest(query="q", scopes=["project"], purpose="pinned")
+    assert req.purpose == "pinned"
+    assert RetrieveRequest(query="q", scopes=["project"]).purpose is None
+    with pytest.raises(ValidationError):
+        RetrieveRequest(query="q", scopes=["project"], purpose="search")
+
+
+def test_retrieve_request_purpose_is_not_forwarded_into_filters() -> None:
+    req = RetrieveRequest(
+        query="q", scopes=["project"], filters={"pinned": True}, purpose="pinned"
+    )
+    assert req.filters == {"pinned": True}
+
+
+def test_admin_memory_pin_request_accepts_only_known_decisions() -> None:
+    for decision in ("approve", "reject", "unpin"):
+        assert AdminMemoryPinRequest(decision=decision).decision == decision
+    with pytest.raises(ValidationError):
+        AdminMemoryPinRequest(decision="pending")
+
+
+def test_admin_list_and_detail_carry_pin_state() -> None:
+    item = AdminMemoryListItem(
+        memory_id="m1",
+        scope="user",
+        scope_id="alice",
+        content="x",
+        popularity=AdminPopularityInfo(),
+        freshness=AdminFreshnessInfo(),
+        pinned=True,
+    )
+    assert item.pinned is True
+    assert AdminMemoryListItem(
+        memory_id="m1", scope="user", scope_id="alice", content="x",
+        popularity=AdminPopularityInfo(), freshness=AdminFreshnessInfo(),
+    ).pinned is None
+    with pytest.raises(ValidationError):
+        AdminMemoryDetailResponse(
+            memory_id="m1", scope="user", scope_id="alice", content="x",
+            popularity=AdminPopularityInfo(), freshness=AdminFreshnessInfo(),
+            audit=AdminAuditInfo(), pinned=False,
+        )
 
 
 def test_memory_hit_valid():

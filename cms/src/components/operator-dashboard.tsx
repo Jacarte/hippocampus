@@ -8,7 +8,7 @@ import { adminApi } from '../lib/api/admin.ts'
 import type { ScopeKind } from '../lib/api/types.ts'
 
 export function OperatorDashboard() {
-  const { scope, setScope, scopeId, setScopeId, query, setQuery, typeFilter, setTypeFilter, projectFilter, setProjectFilter, refreshKey, triggerRefresh, totalMemoryCount, setTotalMemoryCount } = useScopeContext()
+  const { scope, setScope, scopeId, setScopeId, query, setQuery, typeFilter, setTypeFilter, projectFilter, setProjectFilter, pinnedFilter, setPinnedFilter, refreshKey, triggerRefresh, totalMemoryCount, setTotalMemoryCount } = useScopeContext()
   const [deletingEmpty, setDeletingEmpty] = useState(false)
   const [emptyDeleteMessage, setEmptyDeleteMessage] = useState('')
 
@@ -33,7 +33,7 @@ export function OperatorDashboard() {
   return (
     <div className="page-stack">
       <ImpersonationPanel onImpersonate={handleImpersonate} totalMemoryCount={totalMemoryCount} />
-      <FiltersPanel onScopeChange={handleImpersonate} onQueryChange={setQuery} onTypeChange={setTypeFilter} onProjectChange={setProjectFilter} type={typeFilter} project={projectFilter} />
+      <FiltersPanel onScopeChange={handleImpersonate} onQueryChange={setQuery} onTypeChange={setTypeFilter} onProjectChange={setProjectFilter} onPinnedChange={setPinnedFilter} type={typeFilter} project={projectFilter} pinned={pinnedFilter} />
       <AddMemoryPanel scope={scope} scopeId={scopeId} onAddSuccess={triggerRefresh} />
       <div style={{ display: 'flex', gap: 'var(--space-3)', alignItems: 'center', flexWrap: 'wrap' }}>
         <button
@@ -52,6 +52,7 @@ export function OperatorDashboard() {
         query={query}
         type={typeFilter}
         project={projectFilter}
+        pinned={pinnedFilter}
         refreshKey={refreshKey}
         onTotalCount={setTotalMemoryCount}
         onDeleteSuccess={triggerRefresh}

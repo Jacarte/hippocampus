@@ -14,7 +14,7 @@ export class ApiError extends Error {
 
 export type ApiClient = {
   get<T>(path: string): Promise<T>
-  post<T>(path: string, body?: unknown): Promise<T>
+  post<T>(path: string, body?: unknown, headers?: Record<string, string>): Promise<T>
   put<T>(path: string, body?: unknown): Promise<T>
   delete<T>(path: string): Promise<T>
 }
@@ -50,10 +50,11 @@ export function createApiClient(baseUrl = getApiBaseUrl()): ApiClient {
 
   return {
     get: <T>(path: string) => request<T>(path, { method: 'GET' }),
-    post: <T>(path: string, body?: unknown) =>
+    post: <T>(path: string, body?: unknown, headers?: Record<string, string>) =>
       request<T>(path, {
         method: 'POST',
         body: body === undefined ? undefined : JSON.stringify(body),
+        headers,
       }),
     put: <T>(path: string, body?: unknown) =>
       request<T>(path, {

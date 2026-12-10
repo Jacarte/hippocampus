@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
+import pytest
 from fastapi.testclient import TestClient
 from pytest import MonkeyPatch
 
@@ -1051,3 +1052,256 @@ def test_admin_memories_list_fallback_returns_card_ready_items(
     assert first_item["scope"] == "user"
     assert first_item["scope_id"] == "user-1"
     assert isinstance(first_item["metadata"], dict)
+
+
+def test_admin_memories_list_fallback_pinned_filter_and_badge(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Fallback rows keep top-level ``pinned``; the unscoped list must
+    expose it as item pin state and honour ``?pinned=pending``."""
+    monkeypatch.setenv("MEM0_VISIT_DB_PATH", ":memory:")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    class _GetAllEmptyMemory(_FakeMemory):
+        def get_all(
+            self, *, user_id: str | None = None, agent_id: str | None = None,
+            run_id: str | None = None,
+        ) -> list[dict[str, Any]]:
+            return []
+
+    server = importlib.import_module("server")
+    server = importlib.reload(server)
+
+    app = server.create_app(
+        memory_factory=_GetAllEmptyMemory, startup_enabled=False
+    )
+    fallback_rows: list[tuple[str, dict[str, Any]]] = [
+        (
+            "pg-pin-1",
+            {
+                "data": "pending pin content",
+                "user_id": "user-1",
+                "pinned": "pending",
+                "anchor": {"created_at": "2026-01-01T00:00:00Z"},
+                "created_at": "2026-01-01T00:00:00Z",
+            },
+        ),
+        (
+            "pg-plain-1",
+            {
+                "data": "plain content",
+                "user_id": "user-1",
+                "anchor": {"created_at": "2026-01-01T00:00:00Z"},
+                "created_at": "2026-01-01T00:00:00Z",
+            },
+        ),
+    ]
+    app.state.admin_service._postgres_fallback_query = MagicMock(
+        return_value=fallback_rows
+    )
+
+    with TestClient(app) as client:
+        client.post("/configure", json=_MINIMAL_CONFIG)
+        pending = client.get(
+            "/admin/memories",
+            params={"page": 1, "page_size": 20, "pinned": "pending"},
+        )
+        everything = client.get(
+            "/admin/memories", params={"page": 1, "page_size": 20}
+        )
+
+    assert pending.status_code == 200
+    pending_items = pending.json()["items"]
+    assert [item["memory_id"] for item in pending_items] == ["pg-pin-1"]
+    assert pending_items[0]["pinned"] == "pending"
+
+    pin_by_id = {item["memory_id"]: item["pinned"] for item in everything.json()["items"]}
+    assert pin_by_id == {"pg-pin-1": "pending", "pg-plain-1": None}
+
+
+# -----------------------------------------------------------------------
+# Pinned memories: POST /admin/memories/{id}/pin and GET ?pinned=
+# -----------------------------------------------------------------------
+
+
+_ADMIN_TOKEN = "test-admin-token"
+_ADMIN_HEADERS = {"X-Admin-Token": _ADMIN_TOKEN}
+
+
+def _pin_client(monkeypatch: MonkeyPatch) -> Any:
+    monkeypatch.setenv("MEM0_VISIT_DB_PATH", ":memory:")
+    monkeypatch.setenv("MEM0_ADMIN_TOKEN", _ADMIN_TOKEN)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    server = importlib.reload(importlib.import_module("server"))
+    app = server.create_app(memory_factory=_FakeMemory, startup_enabled=False)
+    client = TestClient(app)
+    client.__enter__()
+    client.post("/configure", json=_MINIMAL_CONFIG)
+    return client
+
+
+def test_admin_pin_approve_reject_unpin_round_trip(monkeypatch: MonkeyPatch) -> None:
+    client = _pin_client(monkeypatch)
+    try:
+        created = client.post(
+            "/admin/memories",
+            json={"scope": "user", "scope_id": "alice",
+                  "messages": [{"role": "user", "content": "commit like X"}],
+                  "metadata": {"type": "procedure"}},
+        ).json()
+        memory_id = created["memory_id"]
+
+        approved = client.post(f"/admin/memories/{memory_id}/pin", headers=_ADMIN_HEADERS, json={"decision": "approve"})
+        assert approved.status_code == 200
+        assert approved.json()["pinned"] is True
+        assert approved.json()["audit"]["impersonated_by"] == "admin"
+
+        rejected = client.post(f"/admin/memories/{memory_id}/pin", headers=_ADMIN_HEADERS, json={"decision": "reject"})
+        assert rejected.status_code == 200
+        assert rejected.json()["pinned"] is None
+
+        unpinned = client.post(f"/admin/memories/{memory_id}/pin", headers=_ADMIN_HEADERS, json={"decision": "unpin"})
+        assert unpinned.status_code == 200
+        assert unpinned.json()["pinned"] is None
+    finally:
+        client.__exit__(None, None, None)
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject", "unpin"])
+def test_admin_pin_missing_token_returns_401_and_keeps_state(
+    monkeypatch: MonkeyPatch, decision: str
+) -> None:
+    client = _pin_client(monkeypatch)
+    try:
+        memory_id = client.post(
+            "/admin/memories",
+            json={"scope": "user", "scope_id": "alice",
+                  "messages": [{"role": "user", "content": "guarded rule"}]},
+        ).json()["memory_id"]
+
+        response = client.post(f"/admin/memories/{memory_id}/pin", json={"decision": decision})
+
+        assert response.status_code == 401
+        assert client.get(f"/admin/memories/{memory_id}").json()["pinned"] is None
+    finally:
+        client.__exit__(None, None, None)
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject", "unpin"])
+def test_admin_pin_wrong_token_returns_401(monkeypatch: MonkeyPatch, decision: str) -> None:
+    client = _pin_client(monkeypatch)
+    try:
+        response = client.post(
+            "/admin/memories/nope/pin",
+            headers={"X-Admin-Token": "not-the-token"},
+            json={"decision": decision},
+        )
+        assert response.status_code == 401
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_admin_pin_auth_runs_before_not_found(monkeypatch: MonkeyPatch) -> None:
+    client = _pin_client(monkeypatch)
+    try:
+        response = client.post("/admin/memories/nope/pin", json={"decision": "approve"})
+        assert response.status_code == 401
+    finally:
+        client.__exit__(None, None, None)
+
+
+@pytest.mark.parametrize("token_env", [None, ""])
+def test_admin_pin_unset_or_empty_token_fails_closed_with_503(
+    monkeypatch: MonkeyPatch, token_env: str | None
+) -> None:
+    client = _pin_client(monkeypatch)
+    try:
+        if token_env is None:
+            monkeypatch.delenv("MEM0_ADMIN_TOKEN", raising=False)
+        else:
+            monkeypatch.setenv("MEM0_ADMIN_TOKEN", token_env)
+
+        response = client.post(
+            "/admin/memories/nope/pin",
+            headers={"X-Admin-Token": ""},
+            json={"decision": "approve"},
+        )
+
+        assert response.status_code == 503
+        assert response.json()["detail"] == "pin approval disabled: set MEM0_ADMIN_TOKEN"
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_admin_other_routes_stay_unauthenticated(monkeypatch: MonkeyPatch) -> None:
+    client = _pin_client(monkeypatch)
+    try:
+        monkeypatch.delenv("MEM0_ADMIN_TOKEN", raising=False)
+        created = client.post(
+            "/admin/memories",
+            json={"scope": "user", "scope_id": "alice",
+                  "messages": [{"role": "user", "content": "open route"}]},
+        )
+        assert created.status_code == 200
+        assert client.get(f"/admin/memories/{created.json()['memory_id']}").status_code == 200
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_admin_pin_unknown_memory_returns_404(monkeypatch: MonkeyPatch) -> None:
+    client = _pin_client(monkeypatch)
+    try:
+        response = client.post("/admin/memories/nope/pin", headers=_ADMIN_HEADERS, json={"decision": "approve"})
+        assert response.status_code == 404
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_admin_pin_rejects_unknown_decision(monkeypatch: MonkeyPatch) -> None:
+    client = _pin_client(monkeypatch)
+    try:
+        response = client.post("/admin/memories/nope/pin", headers=_ADMIN_HEADERS, json={"decision": "pending"})
+        assert response.status_code == 422
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_admin_get_unknown_memory_still_returns_400(monkeypatch: MonkeyPatch) -> None:
+    client = _pin_client(monkeypatch)
+    try:
+        assert client.get("/admin/memories/nope").status_code == 400
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_admin_list_pinned_filter_and_item_pin_state(monkeypatch: MonkeyPatch) -> None:
+    client = _pin_client(monkeypatch)
+    try:
+        approved = client.post(
+            "/admin/memories",
+            json={"scope": "user", "scope_id": "alice",
+                  "messages": [{"role": "user", "content": "approved rule"}]},
+        ).json()["memory_id"]
+        client.post(f"/admin/memories/{approved}/pin", headers=_ADMIN_HEADERS, json={"decision": "approve"})
+        # Admin create drops ``pinned`` from the payload, so this stays unpinned.
+        unpinned_with_payload_pin = client.post(
+            "/admin/memories",
+            json={"scope": "user", "scope_id": "alice",
+                  "messages": [{"role": "user", "content": "requested rule"}],
+                  "metadata": {"pinned": "pending"}},
+        ).json()["memory_id"]
+        base = {"scope": "user", "scope_id": "alice", "page": 1, "page_size": 20}
+
+        everything = client.get("/admin/memories", params=base).json()["items"]
+        approved_only = client.get("/admin/memories", params={**base, "pinned": "true"}).json()
+        requested_only = client.get("/admin/memories", params={**base, "pinned": "pending"}).json()
+        invalid = client.get("/admin/memories", params={**base, "pinned": "yes"})
+
+        pin_by_id = {item["memory_id"]: item["pinned"] for item in everything}
+        assert pin_by_id[approved] is True
+        assert pin_by_id[unpinned_with_payload_pin] is None
+        assert [item["memory_id"] for item in approved_only["items"]] == [approved]
+        assert requested_only["items"] == []
+        assert invalid.status_code == 422
+    finally:
+        client.__exit__(None, None, None)

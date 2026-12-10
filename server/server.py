@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import hmac
 import logging
+import os
 import time
-from typing import Any
+from typing import Annotated, Any, Literal
 
 logger = logging.getLogger(__name__)
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from mem0 import Memory
@@ -14,6 +16,7 @@ from mem0 import Memory
 from api_models import (
     AdminMemoryCopyRequest,
     AdminMemoryCreateRequest,
+    AdminMemoryPinRequest,
     AdminMemoryUpdateRequest,
     AdminMemoryVisitRequest,
     AdminScopesResponse,
@@ -24,7 +27,7 @@ from api_models import (
     ScopeType,
     UnifiedQueryRequest,
 )
-from services.admin_service import AdminService
+from services.admin_service import AdminMemoryNotFoundError, AdminService
 from services.anchor_service import AnchorService
 from services.memory_service import MemoryService
 from services.mem0_compat import MemoryWriteError
@@ -413,6 +416,13 @@ def create_app(
                 "filter."
             ),
         ),
+        pinned: Literal["true", "pending"] | None = Query(
+            default=None,
+            description=(
+                "Optional pin-state filter on metadata.pinned: 'true' for "
+                "approved pins, 'pending' for requested pins."
+            ),
+        ),
     ) -> dict[str, Any]:
         """Return a paginated list of memories, optionally filtered by scope.
 
@@ -457,6 +467,7 @@ def create_app(
                 query=query,
                 type=type,
                 project=project,
+                pinned=pinned,
             ),
         )
 
@@ -629,6 +640,41 @@ def create_app(
         )
 
     @app.post(
+        "/admin/memories/{memory_id}/pin",
+        summary="Admin approve, reject or unpin a memory's pin",
+        dependencies=[Depends(require_pin_admin_token)],
+    )
+    def admin_set_memory_pin(
+        memory_id: str, payload: AdminMemoryPinRequest, request: Request
+    ) -> dict[str, Any]:
+        """Apply an admin pin decision to a memory.
+
+        ``approve`` sets ``metadata.pinned`` to ``true`` (from any state);
+        ``reject`` and ``unpin`` clear it to ``null``. This is the only path
+        that can store ``pinned: true``. Agent writes are coerced to
+        ``"pending"`` and generic admin edits keep the existing value.
+
+        Args:
+            memory_id: Identifier of the memory to decide on.
+            payload: ``decision`` - ``approve``, ``reject`` or ``unpin``.
+
+        Returns:
+            A dict shaped like :class:`AdminMemoryDetailResponse`.
+
+        Raises:
+            HTTPException 401: When ``X-Admin-Token`` is missing or wrong.
+            HTTPException 503: When ``MEM0_ADMIN_TOKEN`` is unset or empty.
+            HTTPException 404: When the memory does not exist.
+        """
+        memory_instance = get_memory_instance(request)
+        return _execute_service_call(
+            "admin_set_memory_pin",
+            lambda: request.app.state.admin_service.set_memory_pin(
+                memory_instance, memory_id, payload.decision
+            ),
+        )
+
+    @app.post(
         "/admin/memories/{memory_id}/visits",
         summary="Admin record a visit for a memory",
     )
@@ -665,6 +711,26 @@ def create_app(
     return app
 
 
+def require_pin_admin_token(
+    x_admin_token: Annotated[str | None, Header()] = None,
+) -> None:
+    """Gate pin approval behind the ``MEM0_ADMIN_TOKEN`` shared secret.
+
+    The token is read per request and compared in constant time. It is never
+    logged or emitted in events. Fails closed: an unset or blank
+    ``MEM0_ADMIN_TOKEN`` rejects every pin request with 503.
+    """
+    expected = os.environ.get("MEM0_ADMIN_TOKEN", "").strip()
+    if not expected:
+        raise HTTPException(
+            status_code=503,
+            detail="pin approval disabled: set MEM0_ADMIN_TOKEN",
+        )
+    provided = (x_admin_token or "").encode()
+    if not hmac.compare_digest(provided, expected.encode()):
+        raise HTTPException(status_code=401, detail="invalid or missing X-Admin-Token")
+
+
 def _execute_service_call(operation: str, handler: Any) -> Any:
     try:
         return handler()
@@ -682,6 +748,8 @@ def _execute_service_call(operation: str, handler: Any) -> Any:
             "message": str(exc),
             "retryable": exc.retryable,
         }) from exc
+    except AdminMemoryNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except HTTPException:

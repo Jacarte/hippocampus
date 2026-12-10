@@ -1,3 +1,4 @@
+import { getAdminToken } from '../admin-token.ts'
 import { apiClient } from './client.ts'
 import type {
   AdminHealthResponse,
@@ -9,6 +10,8 @@ import type {
   CopyAdminMemoryResponse,
   CreateAdminMemoryRequest,
   CreateAdminMemoryResponse,
+  PinDecision,
+  SetPinnedRequest,
   UpdateAdminMemoryRequest,
   VisitMemoryRequest,
   VisitMemoryResponse,
@@ -43,6 +46,7 @@ export const adminApi = {
       query: filters.query,
       type: filters.type,
       project: filters.project,
+      pinned: filters.pinned,
     })
 
     return apiClient.get(`/admin/memories${query}`)
@@ -58,6 +62,15 @@ export const adminApi = {
   },
   copyMemory(memoryId: string, payload: CopyAdminMemoryRequest): Promise<CopyAdminMemoryResponse> {
     return apiClient.post(`/admin/memories/${memoryId}/copy`, payload)
+  },
+  setPinned(memoryId: string, decision: PinDecision): Promise<AdminMemoryDetail> {
+    const payload: SetPinnedRequest = { decision }
+    const token = getAdminToken()
+    return apiClient.post(
+      `/admin/memories/${memoryId}/pin`,
+      payload,
+      token === null ? undefined : { 'X-Admin-Token': token },
+    )
   },
   recordVisit(memoryId: string, payload: VisitMemoryRequest): Promise<VisitMemoryResponse> {
     return apiClient.post(`/admin/memories/${memoryId}/visits`, payload)

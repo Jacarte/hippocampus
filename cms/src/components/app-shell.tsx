@@ -8,6 +8,7 @@ type BackendState = 'loading' | 'ready' | 'offline'
 const navigation = [
   { to: '/', label: 'Overview' },
   { to: '/memories', label: 'Memories' },
+  { to: '/pins', label: 'Pending pins' },
 ]
 
 export function AppShell() {

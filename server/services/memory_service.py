@@ -15,6 +15,12 @@ from . import query_events
 from .anchor_service import AnchorService
 from .memory_policy import MEMORY_POLICY_VERSION
 from .mem0_compat import MemoryWriteError, WriteObservation, add_memories
+from .pinned_memory import (
+    PINNED_METADATA_KEY,
+    PINNED_PENDING,
+    coerce_agent_pinned,
+    pinned_state,
+)
 from .metrics import (
     memory_operation_errors_total,
     memory_operations_total,
@@ -22,13 +28,16 @@ from .metrics import (
     memory_write_outcomes_total,
     memory_retrieve_total,
 )
-from .retrieval_service import RetrievalService
+from .retrieval_service import PINNED_PURPOSE, RetrievalService
 from .runtime import initialize_memory
 from .tracing import current_request_id, trace_backend_operation
 from .write_receipts import WriteReceiptStore
 
 
 logger = logging.getLogger(__name__)
+
+# Body/record keys that carry the memory text on an update.
+_UPDATE_TEXT_KEYS: tuple[str, ...] = ("memory", "data")
 
 
 def _llm_model(runtime_config: dict[str, Any] | None) -> str | None:
@@ -57,11 +66,17 @@ class MemoryService:
 
     @contextmanager
     def _track_op(
-        self, operation: str, user_id: str = "", agent_id: str = ""
+        self,
+        operation: str,
+        user_id: str = "",
+        agent_id: str = "",
+        *,
+        count: bool = True,
     ) -> None:
-        memory_operations_total.labels(
-            operation=operation, user_id=user_id, agent_id=agent_id
-        ).inc()
+        if count:
+            memory_operations_total.labels(
+                operation=operation, user_id=user_id, agent_id=agent_id
+            ).inc()
         try:
             yield
         except Exception:
@@ -185,7 +200,7 @@ class MemoryService:
                 )
 
             prepared_metadata = self._anchor_service.prepare_metadata(
-                payload.metadata,
+                coerce_agent_pinned(payload.metadata),
                 write_context={
                     "user_id": payload.user_id,
                     "agent_id": payload.agent_id,
@@ -503,9 +518,13 @@ class MemoryService:
     def retrieve(self, memory_instance: Any, payload: RetrieveRequest) -> Any:
         uid = payload.user_id or ""
         aid = payload.agent_id or ""
-        memory_retrieve_total.labels(user_id=uid, agent_id=aid).inc()
+        is_pinned_fetch = payload.purpose == PINNED_PURPOSE
+        if not is_pinned_fetch:
+            memory_retrieve_total.labels(user_id=uid, agent_id=aid).inc()
         started_at = time.perf_counter()
-        with self._track_op("retrieve", user_id=uid, agent_id=aid):
+        with self._track_op(
+            "retrieve", user_id=uid, agent_id=aid, count=not is_pinned_fetch
+        ):
             identifiers = self._identifier_params(
                 user_id=payload.user_id,
                 run_id=payload.run_id,
@@ -531,12 +550,14 @@ class MemoryService:
                     agent_id=payload.agent_id,
                     limit=payload.limit,
                     filters=filters,
+                    purpose=payload.purpose,
                 )
             except Exception as exc:
                 self._emit_failed_query_event("retrieve", payload, exc, started_at)
                 raise
             normalized = self._anchor_service.normalize_payload(response)
-        self._count_hits(normalized, user_id=uid, agent_id=aid)
+        if not is_pinned_fetch:
+            self._count_hits(normalized, user_id=uid, agent_id=aid)
         self._emit_query_events("retrieve", payload, normalized, started_at)
         return normalized
 
@@ -550,6 +571,7 @@ class MemoryService:
         """Emit stdout query/hit events; never raises or alters the response."""
         try:
             project = query_events.derive_project(payload.user_id, payload.project)
+            purpose = getattr(payload, "purpose", None)
             hits = query_events.extract_memory_hits(response)
             summary = query_events.summarize_retrieval(response)
             query_events.emit_query_event(
@@ -569,6 +591,7 @@ class MemoryService:
                 degraded=summary["degraded"],
                 degradation_reasons=summary["degradation_reasons"],
                 latency_ms=(time.perf_counter() - started_at) * 1000,
+                purpose=purpose,
             )
             query_events.emit_memory_hits(
                 endpoint=endpoint,
@@ -576,6 +599,7 @@ class MemoryService:
                 user_id=payload.user_id,
                 agent_id=payload.agent_id,
                 project=project,
+                purpose=purpose,
             )
         except Exception:  # noqa: BLE001
             logger.debug("query event emission failed", exc_info=True)
@@ -607,6 +631,7 @@ class MemoryService:
                 degraded=True,
                 degradation_reasons=[type(exc).__name__],
                 latency_ms=(time.perf_counter() - started_at) * 1000,
+                purpose=getattr(payload, "purpose", None),
             )
         except Exception:  # noqa: BLE001
             logger.debug("query event emission failed", exc_info=True)
@@ -614,13 +639,83 @@ class MemoryService:
     def update(
         self, memory_instance: Any, memory_id: str, updated_memory: dict[str, Any]
     ) -> Any:
+        if isinstance(updated_memory.get("metadata"), dict):
+            updated_memory = {
+                **updated_memory,
+                "metadata": coerce_agent_pinned(updated_memory["metadata"]),
+            }
+        body_text = next(
+            (
+                updated_memory[key]
+                for key in _UPDATE_TEXT_KEYS
+                if isinstance(updated_memory.get(key), str)
+            ),
+            None,
+        )
+        if body_text is None:
+            text = self._stored_text(memory_instance, memory_id)
+        else:
+            text = body_text
+            if self._text_change_revokes_approved_pin(memory_instance, memory_id, text):
+                metadata = updated_memory.get("metadata")
+                updated_memory = {
+                    **updated_memory,
+                    "metadata": {
+                        **(metadata if isinstance(metadata, dict) else {}),
+                        PINNED_METADATA_KEY: PINNED_PENDING,
+                    },
+                }
+        prepared = self._anchor_service.prepare_update_data(updated_memory)
         with self._track_op("update"):
             trace_backend_operation("memory.update", memory_id=memory_id)
+            # mem0 update() takes data as a plain string and metadata as a
+            # separate keyword argument; see AdminService.update_memory.
             response = memory_instance.update(
                 memory_id=memory_id,
-                data=self._anchor_service.prepare_update_data(updated_memory),
+                data=text,
+                metadata=prepared.get("metadata"),
             )
             return self._anchor_service.normalize_payload(response)
+
+    @staticmethod
+    def _stored_text(memory_instance: Any, memory_id: str) -> str:
+        """Return the stored text of *memory_id* for a metadata-only update."""
+        stored = memory_instance.get(memory_id)
+        if not isinstance(stored, dict):
+            raise ValueError(f"memory {memory_id!r} not found")
+        text = next(
+            (stored[key] for key in _UPDATE_TEXT_KEYS if isinstance(stored.get(key), str)),
+            None,
+        )
+        if text is None:
+            raise ValueError(f"memory {memory_id!r} has no stored text")
+        return text
+
+    @staticmethod
+    def _text_change_revokes_approved_pin(
+        memory_instance: Any, memory_id: str, text: str
+    ) -> bool:
+        """Return True when an agent update rewrites the text of an approved pin.
+
+        mem0 merges metadata on update, so an approved ``pinned: True`` would
+        survive a text rewrite; the caller resets it to ``"pending"``. The
+        stored record is read only when the body carries a text key. Any
+        unreadable or unexpected stored state returns False (unchanged).
+        """
+        try:
+            stored = memory_instance.get(memory_id)
+        except Exception:  # noqa: BLE001
+            logger.debug("pinned update guard could not read memory", exc_info=True)
+            return False
+        if not isinstance(stored, dict) or pinned_state(stored.get("metadata")) is not True:
+            return False
+        stored_text = next(
+            (stored[key] for key in _UPDATE_TEXT_KEYS if isinstance(stored.get(key), str)),
+            None,
+        )
+        if stored_text is None:
+            return False
+        return text != stored_text
 
     def history(self, memory_instance: Any, memory_id: str) -> Any:
         with self._track_op("history"):

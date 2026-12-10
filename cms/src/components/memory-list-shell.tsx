@@ -2,7 +2,8 @@ import { useState, useEffect, type CSSProperties } from 'react'
 import { Link } from 'react-router-dom'
 import { getHeatColor } from '../lib/mock-data.ts'
 import { adminApi } from '../lib/api/admin.ts'
-import type { AdminMemoryFilters, AdminMemorySummary, ScopeKind } from '../lib/api/types.ts'
+import type { AdminMemoryFilters, AdminMemorySummary, PinnedFilter, ScopeKind } from '../lib/api/types.ts'
+import { readPinState } from '../lib/pin.ts'
 
 type MemoryListShellProps = {
   scope: ScopeKind
@@ -10,6 +11,7 @@ type MemoryListShellProps = {
   query?: string
   type?: string
   project?: string
+  pinned?: PinnedFilter
   refreshKey?: number
   onTotalCount?: (count: number) => void
   onDeleteSuccess?: () => void
@@ -40,7 +42,7 @@ function formatDate(dateStr: string | null): string {
   }
 }
 
-export function MemoryListShell({ scope, scopeId, query, type, project, refreshKey, onTotalCount, onDeleteSuccess }: MemoryListShellProps) {
+export function MemoryListShell({ scope, scopeId, query, type, project, pinned, refreshKey, onTotalCount, onDeleteSuccess }: MemoryListShellProps) {
   const [items, setItems] = useState<AdminMemorySummary[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -55,7 +57,7 @@ export function MemoryListShell({ scope, scopeId, query, type, project, refreshK
 
   useEffect(() => {
     setPage(1)
-  }, [scope, scopeId, query, type, project, refreshKey])
+  }, [scope, scopeId, query, type, project, pinned, refreshKey])
 
   useEffect(() => {
     let cancelled = false
@@ -68,6 +70,7 @@ export function MemoryListShell({ scope, scopeId, query, type, project, refreshK
       ...(query ? { query } : {}),
       ...(type ? { type } : {}),
       ...(project ? { project } : {}),
+      ...(pinned ? { pinned } : {}),
       page,
       pageSize: 20,
     }
@@ -92,7 +95,7 @@ export function MemoryListShell({ scope, scopeId, query, type, project, refreshK
     return () => {
       cancelled = true
     }
-  }, [scope, scopeId, query, type, project, refreshKey, page])
+  }, [scope, scopeId, query, type, project, pinned, refreshKey, page])
 
   const allSelected = items.length > 0 && selectedIds.size === items.length
 
@@ -247,6 +250,7 @@ export function MemoryListShell({ scope, scopeId, query, type, project, refreshK
               '--memory-accent': getHeatColor(heat),
             } as CSSProperties
             const memoryType = typeof memory.metadata?.type === 'string' ? memory.metadata.type : null
+            const pinState = readPinState(memory.metadata)
             const rawAnchor = memory.metadata?.anchor as Record<string, unknown> | undefined
             const memoryAnchor =
               rawAnchor &&
@@ -273,6 +277,8 @@ export function MemoryListShell({ scope, scopeId, query, type, project, refreshK
                         {scopeToPrefix(memory.scope)}:{memory.scope_id}
                       </span>
                       {memoryType && <span className="scope-tag type-tag">{memoryType}</span>}
+                      {pinState === true && <span className="scope-tag pin-tag">pinned</span>}
+                      {pinState === 'pending' && <span className="scope-tag pin-tag is-pending">pending</span>}
                       {memoryAnchor && (
                         <span className="scope-tag anchor-tag">
                           📎 {memoryAnchor.type}: {memoryAnchor.locator.slice(0, 30)}

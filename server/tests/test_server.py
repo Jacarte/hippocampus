@@ -181,9 +181,14 @@ def test_crud_search_history_routes_delegate_through_service_layer(
                 "results": list(self.records.values()),
             }
 
-        def update(self, *, memory_id: str, data: dict[str, Any]) -> dict[str, Any]:
-            self.records[memory_id] = {**self.records[memory_id], **data}
-            return self.records[memory_id]
+        def update(
+            self, *, memory_id: str, data: str, metadata: dict[str, Any] | None = None
+        ) -> dict[str, Any]:
+            record = {**self.records[memory_id], "memory": data}
+            if metadata is not None:
+                record["metadata"] = {**record.get("metadata", {}), **metadata}
+            self.records[memory_id] = record
+            return record
 
         def history(self, *, memory_id: str) -> list[dict[str, Any]]:
             return [{"memory_id": memory_id, "event": "created"}]
@@ -1381,10 +1386,13 @@ def _make_fake_memory_class_with_records(
             }
 
         def update(
-            self, *, memory_id: str, data: "dict[str, Any]"
+            self, *, memory_id: str, data: str, metadata: "dict[str, Any] | None" = None
         ) -> "dict[str, Any]":
-            self.records[memory_id] = {**self.records[memory_id], **data}
-            return self.records[memory_id]
+            record = {**self.records[memory_id], "memory": data}
+            if metadata is not None:
+                record["metadata"] = {**record.get("metadata", {}), **metadata}
+            self.records[memory_id] = record
+            return record
 
         def delete(self, *, memory_id: str) -> None:
             self.records.pop(memory_id, None)

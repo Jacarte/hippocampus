@@ -96,6 +96,8 @@ services:
       MEM0_PORT: 8000
       MEM0_WORKERS: ${MEM0_WORKERS:-4}
       MEM0_LOG_LEVEL: ${MEM0_LOG_LEVEL:-info}
+      # Shared secret for POST /admin/memories/{id}/pin (X-Admin-Token). No default: unset = pin approval disabled.
+      MEM0_ADMIN_TOKEN: ${MEM0_ADMIN_TOKEN}
       MEM0_HISTORY_DB_PATH: /var/lib/mem0/history.db
 
       # Recency-decay ranking (affects /retrieve reranking only, not /search)

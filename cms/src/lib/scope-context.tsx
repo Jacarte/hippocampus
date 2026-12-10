@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, type ReactNode } from 'react'
-import type { ScopeKind } from './api/types.ts'
+import type { PinnedFilter, ScopeKind } from './api/types.ts'
 
 type ScopeContextValue = {
   scope: ScopeKind
@@ -12,6 +12,8 @@ type ScopeContextValue = {
   setTypeFilter: (t: string) => void
   projectFilter: string
   setProjectFilter: (p: string) => void
+  pinnedFilter: PinnedFilter | undefined
+  setPinnedFilter: (p: PinnedFilter | undefined) => void
   refreshKey: number
   triggerRefresh: () => void
   totalMemoryCount: number | undefined
@@ -26,6 +28,7 @@ export function ScopeProvider({ children }: { children: ReactNode }) {
   const [query, setQuery] = useState('')
   const [typeFilter, setTypeFilter] = useState('')
   const [projectFilter, setProjectFilter] = useState('')
+  const [pinnedFilter, setPinnedFilter] = useState<PinnedFilter | undefined>()
   const [refreshKey, setRefreshKey] = useState(0)
   const [totalMemoryCount, setTotalMemoryCount] = useState<number>()
 
@@ -44,6 +47,8 @@ export function ScopeProvider({ children }: { children: ReactNode }) {
         setTypeFilter,
         projectFilter,
         setProjectFilter,
+        pinnedFilter,
+        setPinnedFilter,
         refreshKey,
         triggerRefresh,
         totalMemoryCount,

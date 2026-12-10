@@ -72,6 +72,11 @@ def setup_events_logger() -> logging.Logger:
 setup_events_logger()
 
 
+def _purpose_or_none(purpose: str | None) -> str | None:
+    """Return the only recognised purpose label, else ``None`` (key stays present)."""
+    return "pinned" if purpose == "pinned" else None
+
+
 def derive_project(user_id: str | None, explicit: str | None = None) -> str:
     """Return the project label for an event, at most ``PROJECT_MAX_CHARS`` long.
 
@@ -181,12 +186,14 @@ def emit_query_event(
     degradation_reasons: Sequence[Any] | None = None,
     latency_ms: float | None = None,
     candidates: int | None = None,
+    purpose: str | None = None,
 ) -> None:
     """Emit one ``query_event`` line. Never raises.
 
     ``candidates`` is an extra key only ``/query`` sets: the number of
     retrieval results before the ``min_score_memory`` threshold. It is omitted
-    from the event when ``None``.
+    from the event when ``None``. ``purpose`` is ``"pinned"`` for pinned-memory
+    fetches and ``None`` otherwise.
     """
     try:
         query_text = query if isinstance(query, str) else str(query)
@@ -213,6 +220,7 @@ def emit_query_event(
                 _cap_reason(reason) for reason in (degradation_reasons or [])
             ],
             "latency_ms": _round_or_none(latency_ms),
+            "purpose": _purpose_or_none(purpose),
         }
         if candidates is not None:
             event["candidates"] = int(candidates)
@@ -228,6 +236,7 @@ def emit_memory_hits(
     user_id: str | None,
     agent_id: str | None,
     project: str | None,
+    purpose: str | None = None,
 ) -> None:
     """Emit one ``memory_hit`` line per hit (max ``MAX_MEMORY_HITS``). Never raises."""
     try:
@@ -247,6 +256,7 @@ def emit_memory_hits(
                         "user_id": user_id or "",
                         "agent_id": agent_id or "",
                         "project": project or "",
+                        "purpose": _purpose_or_none(purpose),
                     }
                 )
             except Exception:  # noqa: BLE001

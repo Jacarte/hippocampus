@@ -4,8 +4,11 @@ import { CopyActionShell } from '../components/copy-action-shell.tsx'
 import { Panel } from '../components/panel.tsx'
 import { computeDecayDisplay, deriveHalfLifeDays } from '../lib/decay.ts'
 import { getHeatColor } from '../lib/mock-data.ts'
+import { AdminTokenPrompt } from '../components/admin-token-prompt.tsx'
 import { adminApi } from '../lib/api/admin.ts'
-import type { AdminMemoryDetail, ScopeKind } from '../lib/api/types.ts'
+import { useAdminToken } from '../lib/admin-token.ts'
+import type { AdminMemoryDetail, PinDecision, ScopeKind } from '../lib/api/types.ts'
+import { describePinError, isAdminTokenRejected, readPinState } from '../lib/pin.ts'
 
 /** Convert a metadata value to its string representation for editing. */
 function metadataValueToString(value: unknown): string {
@@ -29,6 +32,9 @@ function formatMetadataDisplay(value: unknown): string {
   if (typeof value === 'string') return value.length > 80 ? value.slice(0, 80) + '\u2026' : value
   return JSON.stringify(value)
 }
+
+/** Metadata key owned by the pin endpoint. */
+const PINNED_KEY = 'pinned'
 
 /** Whether a stringified metadata value needs a textarea instead of a single-line input. */
 function isLongFormValue(value: string): boolean {
@@ -57,6 +63,9 @@ export function MemoryDetailPage() {
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [saveSuccess, setSaveSuccess] = useState(false)
+  const [pinSaving, setPinSaving] = useState(false)
+  const [pinError, setPinError] = useState<string | null>(null)
+  const adminToken = useAdminToken()
 
   useEffect(() => {
     if (!memoryId) return
@@ -96,6 +105,8 @@ export function MemoryDetailPage() {
     const initial: Record<string, string> = {}
     if (memory.metadata) {
       for (const [key, value] of Object.entries(memory.metadata)) {
+        // `pinned` is owned by the pin controls, never by the metadata editor.
+        if (key === PINNED_KEY) continue
         initial[key] = metadataValueToString(value)
       }
     }
@@ -120,6 +131,8 @@ export function MemoryDetailPage() {
     setSaveSuccess(false)
 
     try {
+      // Starts from the current snapshot so `pinned` is sent back unchanged;
+      // the editor never has a pinned field to edit, so it cannot forge or drop a pin.
       const updatedMetadata: Record<string, unknown> = { ...memory.metadata }
       for (const [key, strValue] of Object.entries(editMetadata)) {
         if (strValue === '') {
@@ -153,6 +166,22 @@ export function MemoryDetailPage() {
     }
   }
 
+  /** Approve, reject, or unpin through the pin endpoint; the response replaces the snapshot. */
+  const handlePinDecision = async (decision: PinDecision) => {
+    if (!memoryId) return
+    setPinSaving(true)
+    setPinError(null)
+    try {
+      const updated = await adminApi.setPinned(memoryId, decision)
+      setMemory(updated)
+    } catch (err: unknown) {
+      setPinError(describePinError(err))
+      if (isAdminTokenRejected(err)) adminToken.clearToken()
+    } finally {
+      setPinSaving(false)
+    }
+  }
+
   if (loading) {
     return (
       <div className="detail-layout">
@@ -180,6 +209,7 @@ export function MemoryDetailPage() {
   const heat = memory.popularity?.total_visits ?? 0
   const decay = computeDecayDisplay(memory.freshness)
   const accentStyle = { '--memory-accent': getHeatColor(heat) } as CSSProperties
+  const pinState = readPinState(memory.metadata)
 
   return (
     <div className="detail-layout">
@@ -370,6 +400,42 @@ export function MemoryDetailPage() {
                 </dl>
               </article>
             </div>
+          </Panel>
+
+          <Panel
+            eyebrow="pin"
+            title="Pin status"
+            subtitle="Pins are managed here, separately from the metadata editor."
+          >
+            <article className="detail-card">
+              <p className="micro-label">
+                {pinState === true ? 'Pinned' : pinState === 'pending' ? 'Pending approval' : 'Not pinned'}
+              </p>
+              <div className="summary-actions">
+                {pinState === 'pending' && (
+                  <>
+                    <button type="button" className="button" disabled={pinSaving} onClick={() => handlePinDecision('approve')}>
+                      Approve
+                    </button>
+                    <button type="button" className="button-ghost" disabled={pinSaving} onClick={() => handlePinDecision('reject')}>
+                      Reject
+                    </button>
+                  </>
+                )}
+                {pinState === true && (
+                  <button type="button" className="button-ghost" disabled={pinSaving} onClick={() => handlePinDecision('unpin')}>
+                    Unpin
+                  </button>
+                )}
+                {pinState === null && (
+                  <button type="button" className="button" disabled={pinSaving} onClick={() => handlePinDecision('approve')}>
+                    Pin
+                  </button>
+                )}
+              </div>
+              <AdminTokenPrompt hasToken={adminToken.hasToken} onSave={adminToken.saveToken} onClear={adminToken.clearToken} />
+              {pinError && <p className="memory-status-text is-error">{pinError}</p>}
+            </article>
           </Panel>
 
           <Panel

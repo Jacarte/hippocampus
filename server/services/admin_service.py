@@ -26,11 +26,12 @@ from __future__ import annotations
 import logging
 import os
 from copy import deepcopy
-from typing import Any
+from typing import Any, Literal
 
 from api_models import (
     AdminAuditInfo,
     AdminFreshnessInfo,
+    AdminPinDecision,
     AdminScopesResponse,
     AdminMemoryCopyRequest,
     AdminMemoryCreateRequest,
@@ -42,6 +43,13 @@ from api_models import (
 )
 
 from .anchor_service import AnchorService
+from .pinned_memory import (
+    PINNED_METADATA_KEY,
+    PINNED_PENDING,
+    pinned_state,
+    preserve_pinned,
+    strip_pinned,
+)
 from .tracing import trace_backend_operation
 from .visit_store import VisitAggregates, VisitStore
 
@@ -60,6 +68,14 @@ _COPIED_FROM_METADATA_KEY: str = "copied_from"
 
 #: Metadata key for the impersonation stamp.
 _IMPERSONATED_BY_METADATA_KEY: str = "impersonated_by"
+
+
+class AdminMemoryNotFoundError(ValueError):
+    """Raised when a memory addressed by id does not exist.
+
+    Routes that need a 404 use this subclass; other admin paths keep raising
+    plain ``ValueError`` and map to 400.
+    """
 
 
 # ---------------------------------------------------------------------------
@@ -450,7 +466,8 @@ class AdminService:
         if not scope or not scope_id:
             raise ValueError("scope and scope_id are required for admin create")
         scope_param = _scope_param_name(scope)
-        prepared_metadata = self._stamp_write_metadata(payload.metadata)
+        # A new memory cannot be pinned directly; pins go through set_memory_pin.
+        prepared_metadata = self._stamp_write_metadata(strip_pinned(payload.metadata))
         trace_backend_operation(
             "admin.create_memory",
             scope=scope,
@@ -504,9 +521,19 @@ class AdminService:
             raise ValueError(f"memory {memory_id!r} not found")
         existing_metadata = self._safe_metadata(existing)
         carried_copied_from = self._extract_copied_from(existing_metadata)
-        prepared_metadata = self._stamp_write_metadata(
-            payload.metadata, copied_from=carried_copied_from
+        text = payload.messages[0].content if payload.messages else ""
+        prepared_metadata = preserve_pinned(
+            self._stamp_write_metadata(
+                payload.metadata, copied_from=carried_copied_from
+            ),
+            existing_metadata,
         )
+        if (
+            pinned_state(existing_metadata) is True
+            and text != self._extract_content(existing)
+        ):
+            # An approved pin whose text changes must be re-approved.
+            prepared_metadata[PINNED_METADATA_KEY] = PINNED_PENDING
         trace_backend_operation(
             "admin.update_memory",
             memory_id=memory_id,
@@ -515,7 +542,6 @@ class AdminService:
         )
         # mem0 2.0.0 update() takes data as a plain string (text content),
         # not a dict.  Metadata is passed as a separate keyword argument.
-        text = payload.messages[0].content if payload.messages else ""
         updated = memory_instance.update(
             memory_id=memory_id,
             data=text,
@@ -545,6 +571,47 @@ class AdminService:
                 f"failed to assemble detail for memory {memory_id!r} "
                 f"after update: {exc}"
             ) from exc
+
+    def set_memory_pin(
+        self,
+        memory_instance: Any,
+        memory_id: str,
+        decision: AdminPinDecision,
+    ) -> dict[str, Any]:
+        """Apply an admin pin decision and return the refreshed detail.
+
+        ``approve`` stores ``metadata.pinned = true`` from any state. ``reject``
+        and ``unpin`` store ``pinned = None``: mem0 update merges metadata, so
+        an absent key would keep the old value. Only this method may store
+        ``true``.
+
+        Args:
+            memory_instance: The mem0 memory instance to write to.
+            memory_id: Identifier of the memory to pin, reject or unpin.
+            decision: ``"approve"``, ``"reject"`` or ``"unpin"``.
+
+        Returns:
+            A dict shaped like :class:`AdminMemoryDetailResponse`.
+
+        Raises:
+            AdminMemoryNotFoundError: When the memory does not exist.
+        """
+        existing = memory_instance.get(memory_id)
+        if existing is None:
+            raise AdminMemoryNotFoundError(f"memory {memory_id!r} not found")
+        pinned_value = True if decision == "approve" else None
+        trace_backend_operation(
+            "admin.set_memory_pin",
+            memory_id=memory_id,
+            decision=decision,
+            impersonator=ADMIN_IMPERSONATOR,
+        )
+        memory_instance.update(
+            memory_id=memory_id,
+            data=self._extract_content(existing),
+            metadata=self._stamp_write_metadata({PINNED_METADATA_KEY: pinned_value}),
+        )
+        return self.get_memory(memory_instance, memory_id)
 
     def delete_memory(
         self, memory_instance: Any, memory_id: str
@@ -672,7 +739,7 @@ class AdminService:
 
         target_param = _scope_param_name(target_scope)
         target_metadata = self._stamp_write_metadata(
-            source_metadata, copied_from=copied_from
+            strip_pinned(source_metadata), copied_from=copied_from
         )
         messages = self._extract_source_messages(source_record)
         trace_backend_operation(
@@ -716,6 +783,7 @@ class AdminService:
         query: str | None = None,
         type: str | None = None,
         project: str | None = None,
+        pinned: Literal["true", "pending"] | None = None,
     ) -> dict[str, Any]:
         """List memories with normalized aggregates.
 
@@ -759,6 +827,8 @@ class AdminService:
             project: Optional case-insensitive exact filter on
                 ``metadata.project`` or ``metadata.project_id``; ``None`` or
                 whitespace-only means no filter.
+            pinned: ``"true"`` keeps approved pins, ``"pending"`` keeps
+                requested pins; ``None`` means no filter.
 
         Returns:
             A dict with ``items``, ``page``, ``page_size``, ``total_items``,
@@ -897,6 +967,14 @@ class AdminService:
                 return False
 
             items = [record for record in items if _matches_project(record)]
+
+        if pinned is not None:
+            items = [
+                record
+                for record in items
+                if pinned_state(self._safe_metadata(record))
+                == (True if pinned == "true" else "pending")
+            ]
 
         total_items = len(items)
         start = (page - 1) * page_size
@@ -1124,6 +1202,7 @@ class AdminService:
             "scope_id": scope_id,
             "content": self._extract_content(record),
             "metadata": metadata,
+            "pinned": pinned_state(metadata),
             "popularity": self._popularity_payload(aggregate, max_total),
             "freshness": self._freshness_payload(aggregate, metadata, record),
         }
@@ -1337,6 +1416,9 @@ class AdminService:
         * ``created_at`` — copied from the top-level ``created_at``
           string when present, otherwise from
           ``anchor["created_at"]`` as a secondary source.
+        * ``pinned`` — copied from the top-level payload when the
+          metadata has no ``pinned`` key, so pin badges and the
+          ``pinned`` list filter see fallback rows.
 
         Args:
             record: A dict-shaped record loaded from the PostgreSQL
@@ -1380,6 +1462,8 @@ class AdminService:
                         created_at = anchor_created_at
             if isinstance(created_at, str) and created_at:
                 metadata["created_at"] = created_at
+        if PINNED_METADATA_KEY not in metadata and PINNED_METADATA_KEY in record:
+            metadata[PINNED_METADATA_KEY] = record[PINNED_METADATA_KEY]
         return metadata
 
     def _assemble_detail_item(self, record: dict[str, Any]) -> dict[str, Any]:
@@ -1422,6 +1506,7 @@ class AdminService:
             "scope_id": scope_id,
             "content": self._extract_content(record),
             "metadata": metadata,
+            "pinned": pinned_state(metadata),
             "popularity": self._popularity_payload(aggregate, max_total),
             "freshness": self._freshness_payload(aggregate, metadata, record),
             "audit": AdminAuditInfo(
