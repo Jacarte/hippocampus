@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 
@@ -144,5 +144,107 @@ describe('MemoryRow project chip', () => {
     renderMeta({ content: 'نور الهدى عبد الرحمن يفضل التقارير المختصرة.' })
 
     expect(screen.getByText('نور الهدى عبد الرحمن يفضل التقارير المختصرة.')).toHaveAttribute('dir', 'auto')
+  })
+})
+
+describe('MemoryRow visit status', () => {
+  function renderVisitRow(freshness: AdminMemorySummary['freshness'], popularity?: AdminMemorySummary['popularity']) {
+    render(
+      <ul>
+        <MemoryRow memory={memory({ freshness, popularity })} actions={null} />
+      </ul>,
+    )
+  }
+
+  it('shows a recent visit in the meta line with its relative age and the visually hidden prefix', () => {
+    renderVisitRow(
+      { ...memory().freshness!, last_visited_at: new Date(Date.now() - 3 * 86_400_000).toISOString(), never_visited: false },
+      { total_visits: 3, visit_ratio: 0.2 },
+    )
+
+    const tag = screen.getByText('Visited 3d ago')
+    expect(tag).toHaveClass('visit-tag', 'is-recent')
+    expect(tag).toHaveTextContent('Visit status: Visited 3d ago')
+    expect(tag.parentElement).toHaveClass('memory-row-meta')
+  })
+
+  it('gives a visit older than the recent window the muted class', () => {
+    renderVisitRow({ ...memory().freshness!, last_visited_at: new Date(Date.now() - 30 * 86_400_000).toISOString(), never_visited: false })
+
+    expect(screen.getByText('Visited 1mo ago')).toHaveClass('visit-tag', 'is-older')
+    expect(screen.queryByText('Visited 1mo ago')).not.toHaveClass('is-recent')
+  })
+
+  it('shows Never visited, muted and dashed, when never_visited is true', () => {
+    renderVisitRow(memory().freshness)
+
+    const tag = screen.getByText('Never visited')
+    expect(tag).toHaveClass('visit-tag', 'is-never')
+    expect(tag).toHaveTextContent('Visit status: Never visited')
+  })
+
+  it('puts the exact last visit and the total count in the title', () => {
+    renderVisitRow(
+      { ...memory().freshness!, last_visited_at: new Date('2026-12-10T12:00:00Z').toISOString(), never_visited: false },
+      { total_visits: 3, visit_ratio: 0.2 },
+    )
+
+    expect(screen.getByTitle(/^3 visits · last 10 Dec 2026 /)).toHaveTextContent(/Visited/)
+  })
+
+  it('renders no visit tag when the server sent no freshness', () => {
+    renderVisitRow(undefined)
+
+    expect(screen.queryByText(/Visit status:/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Visited|Never visited/)).not.toBeInTheDocument()
+  })
+})
+
+describe('MemoryRow pin controls', () => {
+  function renderPinRow(metadata: AdminMemorySummary['metadata'], busy = false) {
+    const onDecision = vi.fn()
+    render(
+      <ul>
+        <MemoryRow memory={memory({ metadata })} pin={{ busy, onDecision }} actions={null} />
+      </ul>,
+    )
+    return onDecision
+  }
+
+  it('offers Pin for an unpinned memory and approves on click', () => {
+    const onDecision = renderPinRow({ type: 'decision' })
+    fireEvent.click(screen.getByRole('button', { name: 'Pin' }))
+    expect(onDecision).toHaveBeenCalledWith('approve')
+  })
+
+  it('offers Unpin with the pinned badge for an approved memory', () => {
+    const onDecision = renderPinRow({ pinned: true })
+    expect(screen.getByText('pinned')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Unpin' }))
+    expect(onDecision).toHaveBeenCalledWith('unpin')
+  })
+
+  it('offers Approve pin and Reject pin with the pending badge for a pending memory', () => {
+    const onDecision = renderPinRow({ pinned: 'pending' })
+    expect(screen.getByText('pending')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Approve pin' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reject pin' }))
+    expect(onDecision).toHaveBeenNthCalledWith(1, 'approve')
+    expect(onDecision).toHaveBeenNthCalledWith(2, 'reject')
+  })
+
+  it('disables the pin controls while a decision is running', () => {
+    renderPinRow({ pinned: 'pending' }, true)
+    expect(screen.getByRole('button', { name: 'Approve pin' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Reject pin' })).toBeDisabled()
+  })
+
+  it('renders no pin controls when no pin handler is given', () => {
+    render(
+      <ul>
+        <MemoryRow memory={memory({ metadata: { type: 'decision' } })} actions={null} />
+      </ul>,
+    )
+    expect(screen.queryByRole('button', { name: 'Pin' })).not.toBeInTheDocument()
   })
 })

@@ -103,3 +103,86 @@ describe('ConfirmDialog', () => {
     expect(onConfirm).toHaveBeenCalledTimes(1)
   })
 })
+
+/** Opens a typed-confirm dialog that expects the target name, so the tests can drive the gate. */
+function TypedHarness({ onConfirm = vi.fn() }: { onConfirm?: () => void }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <button type="button" onClick={() => setOpen(true)}>
+        Merge row
+      </button>
+      {open && (
+        <ConfirmDialog
+          title="Merge projects?"
+          confirmLabel="Merge projects"
+          typedConfirm={{ expected: 'hippocampus', label: 'Type hippocampus to confirm' }}
+          onConfirm={onConfirm}
+          onCancel={() => setOpen(false)}
+        >
+          <p>Memories move.</p>
+        </ConfirmDialog>
+      )}
+    </>
+  )
+}
+
+describe('ConfirmDialog with a typed name', () => {
+  it('keeps Confirm disabled until the exact name is typed', () => {
+    const onConfirm = vi.fn()
+    render(<TypedHarness onConfirm={onConfirm} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Merge row' }))
+
+    const confirm = screen.getByRole('button', { name: 'Merge projects' })
+    const field = screen.getByLabelText('Type hippocampus to confirm')
+    expect(confirm).toBeDisabled()
+
+    fireEvent.change(field, { target: { value: 'Hippocampus' } })
+    expect(confirm).toBeDisabled()
+    expect(field).toHaveAttribute('aria-invalid', 'true')
+
+    fireEvent.change(field, { target: { value: 'hippocampus' } })
+    expect(confirm).toBeEnabled()
+    fireEvent.click(confirm)
+    expect(onConfirm).toHaveBeenCalledTimes(1)
+  })
+
+  it('starts focus in the typed-name field', () => {
+    render(<TypedHarness />)
+    fireEvent.click(screen.getByRole('button', { name: 'Merge row' }))
+
+    expect(screen.getByLabelText('Type hippocampus to confirm')).toHaveFocus()
+  })
+
+  it('closes on Escape and returns focus to the opener', () => {
+    render(<TypedHarness />)
+    const opener = screen.getByRole('button', { name: 'Merge row' })
+    opener.focus()
+    fireEvent.click(opener)
+
+    fireEvent.keyDown(screen.getByLabelText('Type hippocampus to confirm'), { key: 'Escape' })
+
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(opener).toHaveFocus()
+  })
+
+  it('leaves Escape pressed inside another alertdialog to that dialog', () => {
+    const onCancel = vi.fn()
+    render(
+      <>
+        <ConfirmDialog title="Pin 1 memory?" confirmLabel="Pin 1" onConfirm={vi.fn()} onCancel={onCancel}>
+          <p>Pinned memories are injected into every session.</p>
+        </ConfirmDialog>
+        <div role="alertdialog" aria-modal="true" aria-label="Triage suggestion">
+          <button type="button">Dismiss</button>
+        </div>
+      </>,
+    )
+
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Dismiss' }), { key: 'Escape' })
+    expect(onCancel).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Cancel' }), { key: 'Escape' })
+    expect(onCancel).toHaveBeenCalledTimes(1)
+  })
+})

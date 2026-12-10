@@ -7,7 +7,6 @@ export function ScopeProvider({ children }: { children: ReactNode }) {
   const [scopeId, setScopeId] = useState('')
   const [impersonation, setImpersonation] = useState<ScopeSelection>({ scope: 'user', scopeId: '' })
   const [typeFilter, setTypeFilter] = useState('')
-  const [projectFilter, setProjectFilter] = useState('')
   const [pinnedFilter, setPinnedFilter] = useState<PinnedFilter | undefined>()
   const [refreshKey, setRefreshKey] = useState(0)
   const [totalMemoryCount, setTotalMemoryCount] = useState<number>()
@@ -25,8 +24,6 @@ export function ScopeProvider({ children }: { children: ReactNode }) {
         setImpersonation,
         typeFilter,
         setTypeFilter,
-        projectFilter,
-        setProjectFilter,
         pinnedFilter,
         setPinnedFilter,
         refreshKey,

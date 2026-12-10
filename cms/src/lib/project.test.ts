@@ -1,7 +1,15 @@
 import { describe, it, expect } from 'vitest'
 
 import { ApiError } from './api/client.ts'
-import { describeProjectError, projectChipOf, projectNameOf, projectOptionLabel, scopeIdWithoutProject } from './project.ts'
+import {
+  describeProjectDeleteError,
+  describeProjectError,
+  isProjectHash,
+  projectChipOf,
+  projectNameOf,
+  projectOptionLabel,
+  scopeIdWithoutProject,
+} from './project.ts'
 
 const HASH = 'a3f9c1d2e4b5a6f7c8d9e0f1'
 
@@ -54,7 +62,7 @@ describe('projectNameOf and projectOptionLabel', () => {
   })
 
   it('formats the filter option as name (count)', () => {
-    expect(projectOptionLabel({ hash: HASH, name: 'hippocampus', source: 'alias', count: 1234 })).toBe('hippocampus (1,234)')
+    expect(projectOptionLabel({ hash: HASH, name: 'hippocampus', source: 'alias', count: 1234, project_id: null })).toBe('hippocampus (1,234)')
   })
 })
 
@@ -85,5 +93,29 @@ describe('describeProjectError', () => {
   it('uses the error message for other failures, or the fallback when it is empty', () => {
     expect(describeProjectError(new Error('network down'), 'fallback')).toBe('network down')
     expect(describeProjectError(new ApiError('', 500, null), 'Could not rename the project')).toBe('Could not rename the project')
+  })
+})
+
+describe('isProjectHash', () => {
+  it('accepts 12 or 24 lowercase hex characters only', () => {
+    expect(isProjectHash('a3f9c1d2e4b5')).toBe(true)
+    expect(isProjectHash(HASH)).toBe(true)
+    expect(isProjectHash('alice:global')).toBe(false)
+    expect(isProjectHash('')).toBe(false)
+  })
+})
+
+describe('describeProjectDeleteError', () => {
+  it('maps each delete status to its own text', () => {
+    expect(describeProjectDeleteError(new ApiError('x', 400, { detail: 'confirm_name does not match' }))).toBe('confirm_name does not match')
+    expect(describeProjectDeleteError(new ApiError('x', 401, null))).toBe('Admin token rejected. Enter the correct admin token to delete the project.')
+    expect(describeProjectDeleteError(new ApiError('x', 404, null))).toBe('This project no longer exists. Reload the list.')
+    expect(describeProjectDeleteError(new ApiError('x', 409, null))).toBe('The global scope cannot be deleted. Only a project can.')
+    expect(describeProjectDeleteError(new ApiError('x', 503, null))).toBe('Admin actions are disabled: set MEM0_ADMIN_TOKEN on the server.')
+  })
+
+  it('uses the error message for other failures, or a fallback', () => {
+    expect(describeProjectDeleteError(new Error('network down'))).toBe('network down')
+    expect(describeProjectDeleteError(new ApiError('x', 500, null))).toBe('Could not delete the project. Try again.')
   })
 })

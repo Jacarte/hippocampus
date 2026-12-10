@@ -7,9 +7,9 @@ type AdminTokenPromptProps = {
 }
 
 /**
- * Inline form for the admin token that pin approval needs. Renders nothing until a pin action asks
- * for it; when it opens it scrolls into view and takes focus, so a pin far down a list still shows
- * the prompt. The token is saved to sessionStorage only and the form closes on save.
+ * Inline form for the admin token that a destructive or pin action needs. Renders nothing until an action asks
+ * for it; when it opens it scrolls into view and takes focus, so an action far down a list still shows the
+ * prompt. The token is saved to sessionStorage only and the form closes on save.
  */
 export function AdminTokenPrompt({ open, onSave, onCancel }: AdminTokenPromptProps) {
   const [draft, setDraft] = useState('')
@@ -35,7 +35,7 @@ export function AdminTokenPrompt({ open, onSave, onCancel }: AdminTokenPromptPro
         setDraft('')
       }}
     >
-      <p className="token-prompt-copy">Pin decisions need the admin token. It is kept for this browser tab only.</p>
+      <p className="token-prompt-copy">This action needs the admin token. It is kept for this browser tab only.</p>
       <div className="token-prompt-row">
         <label className="field-stack token-prompt-field">
           <span className="field-label">Admin token</span>

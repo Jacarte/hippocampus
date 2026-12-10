@@ -63,8 +63,9 @@ Start with `./start.sh`; rebuild one service with `docker compose up -d --build 
   Never label `query`, `memory_id`, `request_id`. Empty values drop the label, so
   template variables use `allValue=".*"`.
 - Memory text in dashboards comes from Postgres via the read-only `grafana_ro` role
-  (datasource uid `mem0-pg`, table `mem0_memories`, SELECT on `id` and `payload` only),
-  created by the `grafana-pg-init` compose service. After `POST /reset`, re-run
+  (datasource uid `mem0-pg`, table `mem0_memories`, SELECT on `id` and `payload` only;
+  the rework and merge tables get non-text columns only), created by the `grafana-pg-init` compose service
+  (it waits for the tables that `mem0-server` creates at startup). After `POST /reset`, re-run
   `docker compose up grafana-pg-init`.
 - Postgres `payload` holds `data`, `created_at`, `user_id`, and (on ~4% of rows) `type`,
   `decay_half_life_days`, `tier`, `access_count`, `last_used_at`, `anchor_*`.
@@ -115,7 +116,7 @@ Dashboards live in `monitoring/grafana/provisioning/dashboards/*.json`
 7. A new dashboard must be mentioned in `monitoring/README.md` (symptom -> panel -> action).
 
 Existing: `mem0-overview`, `mem0-memory-operations`, `mem0-retrieval-pipeline`,
-`mem0-hot-memories`, `mem0-query-misses`, `mem0-decay`, `mem0-write-quality`, `mem0-pinned`.
+`mem0-hot-memories`, `mem0-query-misses`, `mem0-decay`, `mem0-write-quality`, `mem0-pinned`, `mem0-merge-rework`.
 
 ## Pinned memories
 
@@ -128,11 +129,123 @@ Existing: `mem0-overview`, `mem0-memory-operations`, `mem0-retrieval-pipeline`,
   table (Postgres); pinned fetches, rows returned vs cap, and empty-fetch rate (Loki).
 - Pin approval requires header `X-Admin-Token` equal to `MEM0_ADMIN_TOKEN` (constant-time compare). Missing or wrong
   token -> 401; `MEM0_ADMIN_TOKEN` unset or empty -> 503 `pin approval disabled: set MEM0_ADMIN_TOKEN` (fail closed).
-  Only `POST /admin/memories/{id}/pin` is gated; other `/admin/*` routes remain unauthenticated.
   The token protects against agents without host access (`docker inspect`, readable `.env`), not against every local process.
+- **Admin route gating (exact list).** `X-Admin-Token` is required on:
+  - pin: `POST /admin/memories/{id}/pin`;
+  - merge: `POST /admin/projects/merge`, `POST /admin/memories/move`, `POST /admin/memories/copy-to-project`,
+    `POST /admin/merges/{id}/undo`;
+  - project delete: `POST /admin/projects/{hash}/delete`;
+  - rework: `POST /admin/rework/runs`, `POST /admin/rework/runs/{id}/cancel`, `POST /admin/rework/runs/{id}/bulk`,
+    `POST /admin/rework/runs/{id}/bulk/cancel`, `POST /admin/rework/proposals/{id}/apply|reject|reopen|delete|undo`.
+
+  **Known limit, not fixed:** these stay unauthenticated, so any local client can use them: `POST /admin/memories/{id}/keep`,
+  `POST /admin/memories`, `PUT /admin/memories/{id}`, `DELETE /admin/memories/{id}`, `DELETE /admin/memories/empty`,
+  `POST /admin/memories/{id}/copy`, `PUT` and `DELETE /admin/projects/{hash}` (alias), `POST /admin/memories/{id}/visits`,
+  `POST /admin/memories/{id}/triage` (LLM cost), the previews (`.../merge/preview`, `.../delete/preview`), every `GET`,
+  and the legacy `/memories`, `/reset` and `/configure` routes (`DELETE /memories` and `POST /reset` can wipe the store).
+  Only the gated routes above change data across projects or need a second look.
 - Admin text edits (`PUT /admin/memories/{id}`) keep an approved pin only when the text is unchanged; a text change writes `pending`.
 - Rejecting an overview keeps the row (`capture_kind: overview`, `pinned` cleared), so the bootstrap notice will not fire again for that project.
   To get a new overview, delete the overview in the CMS.
+
+## Merging projects
+
+`POST /admin/projects/merge` folds a source project into a target; `POST /admin/memories/move` and
+`/copy-to-project` move or copy chosen memories (max 200 ids). Copies are undone by removing the copy, but only while its
+text hash and pin state still match the manifest snapshot; an edited or pinned copy is reported as `changed_since_operation`
+and kept (a copy manifest written before snapshots existed is treated the same way). Code: `server/services/project_merge_service.py`,
+routes in `server/routes_merge.py`. The preview (`/admin/projects/merge/preview`) and `GET /admin/merges` need no token;
+every write needs `X-Admin-Token` (401 wrong or missing, 503 when `MEM0_ADMIN_TOKEN` is unset). A merge needs
+`confirm_name` equal to the target's display name.
+Mechanism: rows are re-scoped in place by SQL `UPDATE` of `payload.user_id` (and `payload.project_id` when the
+target has one), in one transaction with row locks and `WHERE user_id = <old>` guards. Ids, vectors, `created_at`
+and pins are untouched. Nothing calls mem0 `add()`, so no LLM runs. Copies insert a new row that reuses the source vector.
+Exact duplicates (the `_content_hash` of the text) across source and target: an approved pin wins (`pinned='true'`;
+`pending` counts as unpinned), otherwise the older row is kept. The loser is deleted.
+Manifest: `mem0_merge_manifests` (kind merge|move|copy|delete, source/target hash and name, the removed source alias, moved rows
+with old and new scope, deleted duplicates with full payload and vector text, state active|undone). Every write also
+emits one `project_merge` event line (ids and counts only).
+Undo (`POST /admin/merges/{id}/undo`): restores scopes, reinserts deleted rows, re-saves the source alias. All or nothing:
+if any moved row no longer has the user_id the manifest wrote, the undo returns 409 with `conflicts` and changes nothing.
+A second undo returns 409. The manifest is the only audit trail for moves: `history.db` and `writes.db` are not updated by these SQL writes.
+Partial undo: `POST /admin/merges/{id}/undo` with body `{"skip_conflicts": true}` restores every moved row that still has the user_id/project_id the manifest wrote and re-inserts deleted duplicates whose id is free; missing rows (`missing`) and changed rows (`changed_since_operation`) are skipped and listed in `conflicts`, in one transaction, and the response adds `skipped`. The 409 detail carries `restorable` and `can_skip_conflicts: true`.
+
+## Project delete and undo
+
+`POST /admin/projects/{hash}/delete/preview` (no token) counts what would go: memories, approved and pending pins, and a
+sample. `POST /admin/projects/{hash}/delete` (token) needs `confirm_name` equal to the project's display name. It deletes
+every row whose `user_id` ends in `:project:<hash>` (this includes other users' rows under the same hash) and removes the
+saved project alias. A `delete` manifest keeps each row's full payload and vector, the source alias and `target: null`.
+Undo is the same `POST /admin/merges/{id}/undo` as for merges: it reinserts the rows and re-saves the alias, all or
+nothing unless `skip_conflicts` is set. Code: `server/services/project_merge_service.py` (`delete_project`), `routes_merge.py`.
+
+## Rework
+
+Consolidates similar memories with the LLM. Nothing changes until an admin applies a proposal. Code:
+`server/services/rework_service.py`, `server/routes_rework.py`, `server/api_models_rework.py`.
+
+- Tables: `mem0_rework_runs`, `mem0_rework_proposals` (created at startup and on first use). `MEM0_REWORK_RUNS_TABLE`
+  and `MEM0_REWORK_PROPOSALS_TABLE` override the names for a separate database only; a plain identifier is required.
+  Tests use unique table names and never the production ones (`rework_table_names` fixture in `server/tests/conftest.py`).
+- Run: a project, or up to 200 explicit ids. Memories with a stored vector are grouped by cosine similarity
+  (`MEM0_REWORK_SIMILARITY_THRESHOLD`, default 0.82; at most 8 per group). One LLM call per group of two or more,
+  at most 300 calls per run (`call_cap`). A call has a 60 s timeout and is never replayed. A reply that is not the strict
+  JSON list is stored as an `error` proposal, never guessed at.
+- **Timeout stop:** after 5 consecutive call timeouts the run stops in state `failed` with `failure_reason`
+  `stopped after 5 consecutive LLM call timeouts`. A timed-out call keeps running at the provider (`executor.shutdown`
+  cannot stop it), so this bounds the billed calls left in flight. A reply between timeouts resets the count.
+- Proposals: `UPDATE` (one memory), `MERGE` (two or more), `DROP`, plus `error` rows. Statuses: `pending`, `applied`,
+  `rejected`, `undone`, `error`, `deleted`. Reject and reopen only move `pending` <-> `rejected`.
+- Apply (token): `UPDATE`/`MERGE` rewrite the text through mem0 (an admin may send edited `new_text`); `DROP`/`MERGE`
+  delete the other rows. A changed memory (text digest) is stale: 409, or `stale` in a bulk. Pinned memories are never
+  dropped, and a `MERGE` keeps the pinned row.
+- **Pin rule:** an approved pin keeps approval only while its text is unchanged. New text on an approved pin is written as
+  `pending` (the admin edit rule). Apply then reports `pin_demoted: true`. Same text keeps it approved. Pending and
+  unpinned rows are unchanged. Undo restores the old text and the pre-apply pin, so an approved pin is approved again.
+- Delete memories (token): `POST /admin/rework/proposals/{id}/delete` removes the proposal's memories (or `memory_ids`
+  subset) from pending or rejected proposals; each row is snapshotted with its vector, the proposal becomes `deleted`, and
+  undo re-inserts the rows and returns it to `pending`.
+- Bulk (token): `POST /admin/rework/runs/{id}/bulk` with `{"action": "apply"|"reject"|"reopen"}` (202) runs in the
+  background on a finished run; one bulk per run; `/bulk/cancel` stops it before the next proposal. Progress is the run's
+  `bulk` object (see shapes below). A bulk that was running at a restart is marked `failed` at startup.
+- Listing: `GET /admin/rework/proposals` takes `sort` = `created` (default), `confidence` (alias of `confidence_desc`),
+  `confidence_desc`, `confidence_asc`, or `action`. Reads are open.
+- Shapes: apply `{"status": "applied", "pin_demoted": bool}`. Bulk
+  `{"action", "state": running|done|cancelled|failed, "total", "done", "failed", "failed_reasons": {reason: n}, "pins_demoted": n}`,
+  where reasons are `stale`, `conflict` or `error`. Run item: `failure_reason` (string or null) next to `bulk`.
+- Events: one `{"event":"rework",...}` line per step with ids and counts only; never memory text or reasons.
+
+## Triage
+
+`POST /admin/memories/{id}/triage` asks the LLM to propose `pin`, `delete` or `keep` for one memory. It changes nothing:
+the CMS applies a suggestion through the pin and delete endpoints. It needs no token (see the gating list), and it costs an
+LLM call. Code: `server/services/triage_service.py`, `server/routes_triage.py`.
+
+- Limits: one attempt with a 60 s timeout and no replay (503 when the model is unavailable or times out); one in-flight
+  call per memory id (429); a reply that is not the strict JSON object `{action, confidence, reason}` is 502, never guessed at.
+- **Rate limit is per process:** 20 calls a minute (`CALLS_PER_MINUTE`, 429 with `Retry-After`) in each worker process.
+  Each uvicorn worker keeps its own window, so the real ceiling is about 20 x `MEM0_WORKERS` (default 4, so about 80 a minute).
+- A memory that is already pinned is answered `keep` with reason `already pinned` and makes no LLM call.
+- The model sees the memory, its age and recency, its project (or that it is global), the project's approved overview and
+  up to three stored memories with cosine similarity of at least 0.8. Texts are JSON-escaped and wrapped in `<memory_text>`
+  tags; the system prompt says to ignore instructions inside them.
+- Event: one `{"event":"triage",...}` line with `memory_id`, `action`, `confidence` and `ms` (no text, no reason).
+
+## Visits and filters
+
+- `GET /admin/memories` (open) filters, combinable, applied before paging (`total_items` and `pinned_total` reflect them):
+  - `type_missing=true`: no usable `metadata.type` (absent, blank or not a string);
+  - `stale=true`: retrieval recency below 0.05;
+  - `duplicate=true`: normalized content occurs more than once;
+  - `recent=24h|7d`: created within that window;
+  - `created_from` / `created_to`: an ISO date (a UTC day; `created_to` covers the whole day) or an offset-aware datetime.
+    Naive datetimes are 422, and `created_from` after `created_to` is 422. Undated memories are excluded when either bound is set;
+  - `pinned_first=true`: order approved pins, then pending pins, then the rest, before paging (`sort` applies within each rank);
+  - `visited=visited|never`: at least one recorded visit, or none;
+  - `sort=created_desc|created_asc|recency_asc` (undated last for `created_*`; `recency_asc` is most stale first).
+- Visits: `POST /admin/memories/{id}/visits` with `reason` `detail_open`, `edit_save` or `copy_source` (no token). It updates
+  only the visit store (`total_visits`, `last_visited_at`), never the memory metadata.
+
 
 ## Gotchas
 

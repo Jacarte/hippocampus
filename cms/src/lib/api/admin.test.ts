@@ -143,6 +143,35 @@ describe('adminApi worklist and list contract', () => {
     expect(requestedUrl().searchParams.get('sort')).toBe('created_desc')
   })
 
+  it('sends pinned_first=true only when pinnedFirst is set', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, { items: [], page: 1, page_size: 20, total_items: 0, total_pages: 1, pinned_total: 0 }))
+
+    await adminApi.listMemories({ pinnedFirst: true, page: 1, pageSize: 20 })
+    expect(requestedUrl().searchParams.get('pinned_first')).toBe('true')
+
+    fetchMock.mockResolvedValue(jsonResponse(200, { items: [], page: 1, page_size: 20, total_items: 0, total_pages: 1 }))
+    await adminApi.listMemories({ page: 1, pageSize: 20 })
+    const [latestUrl] = fetchMock.mock.calls.at(-1) as [string, RequestInit]
+    expect(new URL(latestUrl, 'http://cms.test').searchParams.has('pinned_first')).toBe(false)
+  })
+
+  it.each([
+    ['visited', 'visited'],
+    ['never', 'never'],
+  ] as const)('sends visited=%s to the list endpoint', async (visited, expected) => {
+    fetchMock.mockResolvedValue(jsonResponse(200, { items: [], page: 1, page_size: 20, total_items: 0, total_pages: 1 }))
+
+    await adminApi.listMemories({ visited, page: 1, pageSize: 20 })
+    expect(requestedUrl().searchParams.get('visited')).toBe(expected)
+  })
+
+  it('omits visited for Both, so the server returns visited and never-visited memories', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, { items: [], page: 1, page_size: 20, total_items: 0, total_pages: 1 }))
+
+    await adminApi.listMemories({ page: 1, pageSize: 20 })
+    expect(requestedUrl().searchParams.has('visited')).toBe(false)
+  })
+
   it('omits the worklist parameters when they are not set', async () => {
     fetchMock.mockResolvedValue(jsonResponse(200, { items: [], page: 1, page_size: 20, total_items: 0, total_pages: 1 }))
 
@@ -238,5 +267,115 @@ describe('adminApi project names', () => {
     await adminApi.listMemories({ project: 'h1', page: 1, pageSize: 50 })
 
     expect(requestedUrl().searchParams.get('project')).toBe('h1')
+  })
+})
+
+describe('adminApi created window', () => {
+  let fetchMock: ReturnType<typeof vi.fn>
+
+  beforeEach(() => {
+    sessionStorage.clear()
+    fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    // Pins the zone to UTC+01:00, so the offset-aware strings are the same on every machine.
+    vi.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(-60)
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+    sessionStorage.clear()
+  })
+
+  function requestedUrl(): URL {
+    const [url] = fetchMock.mock.calls[0] as [string, RequestInit]
+    return new URL(url, 'http://cms.test')
+  }
+
+  it('sends the start and end of each local day as offset-aware datetimes on GET /admin/memories', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, { items: [], page: 1, page_size: 20, total_items: 0, total_pages: 1 }))
+
+    await adminApi.listMemories({ createdFrom: '2026-12-01', createdTo: '2026-12-10', page: 1, pageSize: 20 })
+
+    expect(requestedUrl().pathname).toBe('/admin/memories')
+    expect(requestedUrl().searchParams.get('created_from')).toBe('2026-12-01T00:00:00+01:00')
+    expect(requestedUrl().searchParams.get('created_to')).toBe('2026-12-10T23:59:59.999999+01:00')
+  })
+
+  it('sends one open end alone and omits both when no window is set', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, { items: [], page: 1, page_size: 20, total_items: 0, total_pages: 1 }))
+
+    await adminApi.listMemories({ createdTo: '2026-12-10', page: 1, pageSize: 20 })
+
+    expect(requestedUrl().searchParams.has('created_from')).toBe(false)
+    expect(requestedUrl().searchParams.get('created_to')).toBe('2026-12-10T23:59:59.999999+01:00')
+  })
+
+  it('sends the same window to GET /admin/worklist/summary, so the queue counts match the list', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, { total: 0, pending: 0, untyped: 0, stale: 0, duplicates: 0, recent_24h: 0, recent_7d: 0 }))
+
+    await adminApi.getWorklistSummary({ createdFrom: '2026-12-01', createdTo: '2026-12-10' })
+
+    expect(requestedUrl().pathname).toBe('/admin/worklist/summary')
+    expect(requestedUrl().searchParams.get('created_from')).toBe('2026-12-01T00:00:00+01:00')
+    expect(requestedUrl().searchParams.get('created_to')).toBe('2026-12-10T23:59:59.999999+01:00')
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ method: 'GET' })
+  })
+
+  it('sends no window parameters to the summary when none is set', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, { total: 0, pending: 0, untyped: 0, stale: 0, duplicates: 0, recent_24h: 0, recent_7d: 0 }))
+
+    await adminApi.getWorklistSummary()
+
+    expect(requestedUrl().search).toBe('')
+  })
+
+  it('reads the corpus date range from GET /admin/memories/created-range', async () => {
+    const range = { earliest: '2026-11-02T09:00:00+00:00', latest: null }
+    fetchMock.mockResolvedValue(jsonResponse(200, range))
+
+    const result = await adminApi.getCreatedRange()
+
+    expect(requestedUrl().pathname).toBe('/admin/memories/created-range')
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ method: 'GET' })
+    expect(result).toEqual(range)
+  })
+})
+
+describe('adminApi.triageMemory', () => {
+  let fetchMock: ReturnType<typeof vi.fn>
+
+  beforeEach(() => {
+    sessionStorage.clear()
+    fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    sessionStorage.clear()
+  })
+
+  it('posts to the triage route without the admin token, even when one is stored', async () => {
+    sessionStorage.setItem(TOKEN_KEY, 'secret-token')
+    fetchMock.mockResolvedValueOnce(jsonResponse(200, { memory_id: 'a/b', action: 'keep', confidence: 0.4, reason: 'r', similar: [], pinned: null, project: null }))
+
+    await adminApi.triageMemory('a/b')
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(new URL(url, 'http://cms.test').pathname).toBe('/admin/memories/a%2Fb/triage')
+    expect(init.method).toBe('POST')
+    expect(new Headers(init.headers).has('X-Admin-Token')).toBe(false)
+  })
+
+  it('keeps Retry-After from a 429 on the error', async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ detail: 'slow down' }), { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '7' } }),
+    )
+
+    const err = await adminApi.triageMemory('m1').catch((caught: unknown) => caught)
+
+    expect(err).toBeInstanceOf(ApiError)
+    expect((err as ApiError).retryAfterSeconds).toBe(7)
   })
 })

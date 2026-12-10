@@ -12,8 +12,6 @@ export type ScopeContextValue = {
   setImpersonation: (selection: ScopeSelection) => void
   typeFilter: string
   setTypeFilter: (t: string) => void
-  projectFilter: string
-  setProjectFilter: (p: string) => void
   pinnedFilter: PinnedFilter | undefined
   setPinnedFilter: (p: PinnedFilter | undefined) => void
   refreshKey: number

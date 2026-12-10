@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 
 /** sessionStorage key: the token lives only for this browser tab session, never in localStorage or URLs. */
 const ADMIN_TOKEN_STORAGE_KEY = 'hippocampus.adminToken'
@@ -16,12 +16,14 @@ function clearAdminToken(): void {
 }
 
 /**
- * Admin token for pin decisions. The prompt opens only when a pin action needs a token and none is
- * stored (`ensureToken`), or after the server rejects the stored one (`rejectToken`).
+ * Admin token for the actions that need it. `ensureToken` opens the prompt when no token is stored and keeps the
+ * interrupted action as `resume`: saving the token runs it, cancelling drops it. A rejected stored token
+ * (`rejectToken`) is cleared and the prompt asks again without resuming anything.
  */
 export function useAdminToken() {
   const [hasToken, setHasToken] = useState(() => getAdminToken() !== null)
   const [promptOpen, setPromptOpen] = useState(false)
+  const resumeRef = useRef<(() => void) | null>(null)
 
   const saveToken = (token: string) => {
     const trimmed = token.trim()
@@ -29,6 +31,9 @@ export function useAdminToken() {
     setAdminToken(trimmed)
     setHasToken(true)
     setPromptOpen(false)
+    const resume = resumeRef.current
+    resumeRef.current = null
+    resume?.()
   }
 
   const clearToken = () => {
@@ -36,9 +41,14 @@ export function useAdminToken() {
     setHasToken(false)
   }
 
-  /** Call before a pin request: true when it may be sent; otherwise the prompt opens and nothing is sent. */
-  const ensureToken = (): boolean => {
-    if (hasToken) return true
+  /**
+   * Call before an action that needs the token: true when it may run now. Otherwise the prompt opens, `resume`
+   * is kept, and nothing is sent until the token is saved. `resume` reads the token from sessionStorage, so it
+   * works from the render that created it.
+   */
+  const ensureToken = (resume?: () => void): boolean => {
+    if (getAdminToken() !== null) return true
+    resumeRef.current = resume ?? null
     setPromptOpen(true)
     return false
   }
@@ -47,10 +57,14 @@ export function useAdminToken() {
   const rejectToken = () => {
     clearAdminToken()
     setHasToken(false)
+    resumeRef.current = null
     setPromptOpen(true)
   }
 
-  const dismissPrompt = () => setPromptOpen(false)
+  const dismissPrompt = () => {
+    resumeRef.current = null
+    setPromptOpen(false)
+  }
 
   return { hasToken, promptOpen, saveToken, clearToken, ensureToken, rejectToken, dismissPrompt }
 }

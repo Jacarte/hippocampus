@@ -26,11 +26,13 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import re
 import time
 from collections import Counter
 from collections.abc import Callable
 from copy import deepcopy
-from datetime import datetime, timezone
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
 from typing import Any, Literal
 
 from api_models import (
@@ -98,6 +100,12 @@ _RECENT_WINDOW_SECONDS: dict[str, float] = {
     "recent_24h": 24 * 3600.0,
     "recent_7d": 7 * 24 * 3600.0,
 }
+
+#: Length of one UTC day, the upper bound of a date-valued ``created_to``.
+_SECONDS_PER_DAY: float = 24 * 3600.0
+
+#: Shape of a date-only ``created_from`` / ``created_to`` value (``2026-12-01``).
+_CREATED_DATE_PATTERN: re.Pattern[str] = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 #: How long a project directory read for a detail response is reused.
 _PROJECT_DIRECTORY_TTL_SECONDS: float = 30.0
@@ -347,6 +355,18 @@ def _build_get_all_filters(scope: str, scope_id: str | None) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # AdminService
 # ---------------------------------------------------------------------------
+
+
+def _has_recorded_visit(
+    aggregates_by_id: dict[str, VisitAggregates], memory_id: str
+) -> bool:
+    """Return ``True`` when *memory_id* has at least one recorded visit.
+
+    Ids missing from *aggregates_by_id* (including the empty id of a record
+    without one) have no visits.
+    """
+    aggregate = aggregates_by_id.get(memory_id)
+    return aggregate is not None and not aggregate.never_visited
 
 
 class AdminService:
@@ -876,6 +896,9 @@ class AdminService:
         duplicate: bool = False,
         recent: AdminRecentWindow | None = None,
         sort: AdminMemorySort | None = None,
+        created_window: AdminCreatedWindow | None = None,
+        pinned_first: bool = False,
+        visited: Literal["visited", "never"] | None = None,
     ) -> dict[str, Any]:
         """List memories with normalized aggregates.
 
@@ -918,6 +941,18 @@ class AdminService:
         * ``sort`` orders the rows: ``created_desc`` / ``created_asc`` by the
           displayed ``created_at`` (undated rows last), ``recency_asc`` by
           recency, most stale first.  ``None`` keeps the store order.
+        * ``created_window`` keeps rows whose displayed ``created_at`` lies in
+          the window; rows without a parseable ``created_at`` are excluded.
+          It narrows the corpus before duplicate groups are counted.
+        * ``pinned_first`` orders the rows before paging by pin rank: approved
+          pins first, then pending pins, then the rest.  Within each rank the
+          ``sort`` applies; when ``sort`` is ``None`` the rank is ordered
+          newest created first (``created_desc``).  Filters are unchanged.
+        * ``visited`` keeps rows with at least one recorded visit
+          (``"visited"``) or none (``"never"``).  Visit aggregates are read
+          for the filtered candidates in one batched call, not per row.
+        * ``pinned_total`` counts the approved pins among the rows that match
+          every filter (the ``pinned`` filter included), across all pages.
 
         Args:
             memory_instance: The mem0 memory instance to read from.
@@ -944,10 +979,16 @@ class AdminService:
             recent: ``"24h"`` or ``"7d"`` keeps rows created inside that
                 window; ``None`` means no filter.
             sort: Sort order (see above); ``None`` keeps the store order.
+            created_window: Optional creation-time window (see above);
+                ``None`` means no filter.
+            pinned_first: ``True`` orders approved pins, then pending pins,
+                then the rest, before paging (see above).
+            visited: ``"visited"`` keeps rows with a recorded visit,
+                ``"never"`` keeps rows without one; ``None`` means no filter.
 
         Returns:
             A dict with ``items``, ``page``, ``page_size``, ``total_items``,
-            and ``total_pages`` keys.  Each item carries ``memory_id``,
+            ``total_pages`` and ``pinned_total`` keys.  Each item carries ``memory_id``,
             ``scope``, ``scope_id``, ``content``, ``metadata``,
             ``popularity`` (:class:`AdminPopularityInfo`) and ``freshness``
             (:class:`AdminFreshnessInfo`) fields.
@@ -1025,8 +1066,16 @@ class AdminService:
         )
         items = self._normalized_records(raw_records)
 
-        # Duplicate groups count the whole loaded corpus, so they are taken
-        # before any other filter narrows the rows.
+        # Duplicate groups count the loaded corpus, narrowed by the created
+        # window, so they are taken before any other filter narrows the rows.
+        if created_window is not None:
+            items = [
+                record
+                for record in items
+                if _within_created_window(
+                    record, self._safe_metadata(record), created_window
+                )
+            ]
         duplicate_counts = self._content_hash_counts(items) if duplicate else None
 
         if normalized_query:
@@ -1117,7 +1166,29 @@ class AdminService:
                 < STALE_RECENCY_THRESHOLD
             ]
 
-        if sort is not None:
+        candidate_aggregates: dict[str, VisitAggregates] | None = None
+        if visited is not None:
+            candidate_aggregates = self._visit_store.get_aggregates_for_memories(
+                self._extract_memory_ids(items)
+            )
+            wants_visited = visited == "visited"
+            items = [
+                record
+                for record in items
+                if _has_recorded_visit(
+                    candidate_aggregates, self._extract_memory_id(record)
+                )
+                == wants_visited
+            ]
+
+        pinned_total = sum(
+            1 for record in items if pinned_state(self._safe_metadata(record)) is True
+        )
+        if pinned_first:
+            items = self._pinned_first_records(
+                items, sort or "created_desc", now_timestamp
+            )
+        elif sort is not None:
             items = self._sorted_records(items, sort, now_timestamp)
 
         total_items = len(items)
@@ -1129,8 +1200,12 @@ class AdminService:
         )
 
         max_total = self._visit_store.max_total_visits()
-        aggregates = self._visit_store.get_aggregates_for_memories(
-            self._extract_memory_ids(page_items)
+        aggregates = (
+            candidate_aggregates
+            if candidate_aggregates is not None
+            else self._visit_store.get_aggregates_for_memories(
+                self._extract_memory_ids(page_items)
+            )
         )
 
         if scope_provided:
@@ -1173,15 +1248,21 @@ class AdminService:
             "page_size": page_size,
             "total_items": total_items,
             "total_pages": total_pages,
+            "pinned_total": pinned_total,
         }
 
-    def worklist_summary(self, memory_instance: Any) -> dict[str, int]:
-        """Count the worklist queues over the whole corpus in one scan.
+    def worklist_summary(
+        self,
+        memory_instance: Any,
+        created_window: AdminCreatedWindow | None = None,
+    ) -> dict[str, int]:
+        """Count the worklist queues over the corpus in one scan.
 
         Reads the same record source as the unscoped :meth:`list_memories`
         (mem0 ``get_all`` with the PostgreSQL fallback) and applies the same
         predicates as the list filters, so each count equals the
-        ``total_items`` of the matching list query.
+        ``total_items`` of the matching list query.  With ``created_window``
+        every count is taken over the rows inside that window only.
 
         Returns:
             A dict with ``total``, ``pending`` (``pinned == "pending"``),
@@ -1192,6 +1273,14 @@ class AdminService:
         """
         now_timestamp = _now_timestamp()
         items = self._normalized_records(self._load_unscoped_records(memory_instance))
+        if created_window is not None:
+            items = [
+                record
+                for record in items
+                if _within_created_window(
+                    record, self._safe_metadata(record), created_window
+                )
+            ]
         duplicate_counts = self._content_hash_counts(items)
         recent_cutoffs = {
             name: now_timestamp - window
@@ -1221,6 +1310,31 @@ class AdminService:
                     counts[name] += 1
         return counts
 
+    def created_range(self, memory_instance: Any) -> dict[str, str | None]:
+        """Return the earliest and latest displayed ``created_at`` in the corpus.
+
+        Rows without a parseable ``created_at`` are ignored.  Both values are
+        UTC ISO 8601 strings, or ``None`` when no row has a usable date.
+        """
+        timestamps = [
+            timestamp
+            for record in self._normalized_records(
+                self._load_unscoped_records(memory_instance)
+            )
+            if (
+                timestamp := _created_timestamp_of(
+                    record, self._safe_metadata(record)
+                )
+            )
+            is not None
+        ]
+        if not timestamps:
+            return {"earliest": None, "latest": None}
+        return {
+            "earliest": _utc_iso(min(timestamps)),
+            "latest": _utc_iso(max(timestamps)),
+        }
+
     # -- project names ----------------------------------------------------
 
     def list_projects(self, memory_instance: Any) -> list[dict[str, Any]]:
@@ -1235,6 +1349,16 @@ class AdminService:
         return self._project_directory(
             self._load_unscoped_records(memory_instance)
         ).listing()
+
+    def cached_project_names(self, memory_instance: Any) -> dict[str, str]:
+        """Return ``hash -> display name`` from the short-lived project directory cache.
+
+        For request paths that only need names (rework proposal listings), so one
+        request does not rescan the corpus. Counts from :meth:`list_projects` are
+        always fresh; names may lag by up to the cache TTL.
+        """
+        directory = self._cached_project_directory(memory_instance)
+        return {entry["hash"]: entry["name"] for entry in directory.listing()}
 
     def set_project_alias(
         self, memory_instance: Any, project_hash: str, name: str
@@ -1274,6 +1398,15 @@ class AdminService:
         return self._project_directory(
             self._load_unscoped_records(memory_instance)
         ).entry(project_hash)
+
+    @property
+    def project_alias_store(self) -> ProjectAliasStore:
+        """Alias store shared with the project merge service."""
+        return self._project_alias_store
+
+    def invalidate_project_directory(self) -> None:
+        """Drop the cached project directory after a write made outside this service."""
+        self._project_directory_cache.invalidate()
 
     def keep_memory(self, memory_instance: Any, memory_id: str) -> dict[str, Any]:
         """Mark a memory as one that should not decay.
@@ -1424,7 +1557,7 @@ class AdminService:
             port=int(os.environ.get("POSTGRES_PORT", "5432")),
             dbname=os.environ.get("POSTGRES_DB", "postgres"),
             user=os.environ.get("POSTGRES_USER", "postgres"),
-            password=os.environ.get("POSTGRES_PASSWORD", "postgres"),
+            password=os.environ.get("POSTGRES_PASSWORD"),
         )
         table = os.environ.get("POSTGRES_COLLECTION", "mem0_memories")
         try:
@@ -1580,6 +1713,27 @@ class AdminService:
         """Return True when *record*'s content hash occurs more than once."""
         content_hash = _content_hash(self._extract_content(record))
         return content_hash is not None and counts[content_hash] > 1
+
+    def _pinned_first_records(
+        self, records: list[Any], sort: AdminMemorySort, now_timestamp: float
+    ) -> list[Any]:
+        """Order approved pins, then pending pins, then the rest; *sort* within each rank."""
+        approved: list[Any] = []
+        pending: list[Any] = []
+        rest: list[Any] = []
+        for record in records:
+            state = pinned_state(self._safe_metadata(record))
+            if state is True:
+                approved.append(record)
+            elif state == PINNED_PENDING:
+                pending.append(record)
+            else:
+                rest.append(record)
+        return [
+            record
+            for bucket in (approved, pending, rest)
+            for record in self._sorted_records(bucket, sort, now_timestamp)
+        ]
 
     @staticmethod
     def _sorted_records(
@@ -2265,14 +2419,115 @@ def _has_usable_type(metadata: dict[str, Any] | None) -> bool:
     return isinstance(memory_type, str) and bool(memory_type.strip())
 
 
+def _created_timestamp_of(
+    record: Any, metadata: dict[str, Any] | None
+) -> float | None:
+    """Return the displayed ``created_at`` as epoch seconds, or ``None``."""
+    return HeuristicReranker._parse_timestamp(_record_created_at(metadata, record))
+
+
 def _created_at_or_after(
     record: Any, metadata: dict[str, Any] | None, cutoff: float
 ) -> bool:
     """Return True when the displayed ``created_at`` parses to ``cutoff`` or later."""
-    created_timestamp = HeuristicReranker._parse_timestamp(
-        _record_created_at(metadata, record)
-    )
+    created_timestamp = _created_timestamp_of(record, metadata)
     return created_timestamp is not None and created_timestamp >= cutoff
+
+
+def _within_created_window(
+    record: Any, metadata: dict[str, Any] | None, window: AdminCreatedWindow
+) -> bool:
+    """Return True when the displayed ``created_at`` lies inside ``window``."""
+    created_timestamp = _created_timestamp_of(record, metadata)
+    return created_timestamp is not None and window.contains(created_timestamp)
+
+
+def _utc_iso(timestamp: float) -> str:
+    """Return epoch seconds as a UTC ISO 8601 string."""
+    return datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat()
+
+
+@dataclass(frozen=True)
+class AdminCreatedWindow:
+    """Creation-time bounds on the displayed ``created_at``, as epoch seconds.
+
+    ``start`` is inclusive.  ``end`` is inclusive, or exclusive when
+    ``end_exclusive`` is set (a date-valued upper bound covers its whole UTC
+    day).  ``None`` leaves that side open.
+    """
+
+    start: float | None
+    end: float | None
+    end_exclusive: bool
+
+    def contains(self, timestamp: float) -> bool:
+        """Return True when ``timestamp`` lies inside the window."""
+        if self.start is not None and timestamp < self.start:
+            return False
+        if self.end is None:
+            return True
+        return timestamp < self.end if self.end_exclusive else timestamp <= self.end
+
+
+def _parse_created_bound(value: str, name: str) -> tuple[float, bool]:
+    """Return ``(epoch seconds, is_date)`` for one ``created_*`` query value.
+
+    A date (``2026-12-01``) is the start of that UTC day.  A datetime must
+    carry an offset; a naive one is rejected.
+
+    Raises:
+        ValueError: When the value is neither form.
+    """
+    if _CREATED_DATE_PATTERN.fullmatch(value):
+        try:
+            day = date.fromisoformat(value)
+        except ValueError as exc:
+            raise ValueError(f"{name} is not a valid date: {value!r}") from exc
+        start_of_day = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+        return start_of_day.timestamp(), True
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(
+            f"{name} must be an ISO 8601 date or offset-aware datetime: {value!r}"
+        ) from exc
+    if parsed.tzinfo is None:
+        raise ValueError(
+            f"{name} must include a UTC offset, e.g. 2026-12-01T00:00:00+01:00"
+        )
+    return parsed.timestamp(), False
+
+
+def parse_created_window(
+    created_from: str | None, created_to: str | None
+) -> AdminCreatedWindow | None:
+    """Build the creation window from the ``created_from`` / ``created_to`` values.
+
+    Each value is an ISO 8601 date (a UTC day: ``created_to`` covers the whole
+    day) or an offset-aware datetime (``created_to`` is an exact inclusive
+    bound).  Returns ``None`` when both are omitted.
+
+    Raises:
+        ValueError: When a value is malformed or naive, or ``created_from``
+            is after ``created_to``.
+    """
+    if created_from is None and created_to is None:
+        return None
+    start: float | None = None
+    end: float | None = None
+    end_exclusive = False
+    if created_from is not None:
+        start, _ = _parse_created_bound(created_from, "created_from")
+    if created_to is not None:
+        end, is_date = _parse_created_bound(created_to, "created_to")
+        if is_date:
+            end += _SECONDS_PER_DAY
+            end_exclusive = True
+    if start is not None and end is not None:
+        empty = start >= end if end_exclusive else start > end
+        if empty:
+            raise ValueError("created_from must not be after created_to")
+    return AdminCreatedWindow(start=start, end=end, end_exclusive=end_exclusive)
 
 
 def _safe_metadata_of(record: Any) -> dict[str, Any] | None:

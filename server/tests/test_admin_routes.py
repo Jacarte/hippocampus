@@ -1362,7 +1362,9 @@ def _corpus_seed() -> dict[str, dict[str, Any]]:
     }
 
 
-def _corpus_client(monkeypatch: MonkeyPatch) -> Any:
+def _corpus_client(
+    monkeypatch: MonkeyPatch, seed: dict[str, dict[str, Any]] | None = None
+) -> Any:
     monkeypatch.setenv("MEM0_VISIT_DB_PATH", ":memory:")
     monkeypatch.setenv("MEM0_ADMIN_TOKEN", _ADMIN_TOKEN)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
@@ -1370,7 +1372,7 @@ def _corpus_client(monkeypatch: MonkeyPatch) -> Any:
 
     def _factory(config: dict[str, Any]) -> _CorpusFakeMemory:
         memory = _CorpusFakeMemory(config)
-        memory.records = _corpus_seed()
+        memory.records = seed if seed is not None else _corpus_seed()
         return memory
 
     app = server.create_app(memory_factory=_factory, startup_enabled=False)
@@ -1548,5 +1550,424 @@ def test_admin_keep_unknown_memory_returns_404(monkeypatch: MonkeyPatch) -> None
     client = _corpus_client(monkeypatch)
     try:
         assert client.post("/admin/memories/nope/keep").status_code == 404
+    finally:
+        client.__exit__(None, None, None)
+
+
+# -----------------------------------------------------------------------
+# Created-date window: created_from / created_to on the list, the summary,
+# and GET /admin/memories/created-range
+# -----------------------------------------------------------------------
+
+
+def _dated_seed() -> dict[str, dict[str, Any]]:
+    """Fixed-date corpus: x5 has no created_at; x1 and x4 are duplicates."""
+    return {
+        "x1": {"id": "x1", "memory": "Ship it", "metadata": {
+            "type": "decision", "created_at": "2026-11-30T23:30:00+00:00"}},
+        "x2": {"id": "x2", "memory": "alpha", "metadata": {
+            "type": "procedure", "created_at": "2026-12-01T00:00:00+00:00"}},
+        "x3": {"id": "x3", "memory": "beta", "metadata": {
+            "created_at": "2026-12-01T23:59:59+00:00"}},
+        "x4": {"id": "x4", "memory": "Ship it", "metadata": {
+            "type": "decision", "created_at": "2026-12-02T00:00:00+00:00"}},
+        "x5": {"id": "x5", "memory": "gamma", "metadata": {"type": "decision"}},
+        "x6": {"id": "x6", "memory": "delta", "metadata": {
+            "type": "stable-fact", "created_at": "2026-12-01T00:30:00+01:00"}},
+    }
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"created_from": "2026-12-01T00:00:00"},
+        {"created_to": "2026-12-01T00:00:00"},
+        {"created_from": "2026-12-01T00:00:00+00:00", "created_to": "2026-11-30T22:00:00+00:00"},
+        {"created_from": "2026-12-02", "created_to": "2026-12-01"},
+        {"created_from": "yesterday"},
+        {"created_from": "2026-02-30"},
+        {"created_to": ""},
+    ],
+)
+def test_admin_created_window_rejects_naive_malformed_and_reversed(
+    monkeypatch: MonkeyPatch, params: dict[str, str]
+) -> None:
+    client = _corpus_client(monkeypatch, _dated_seed())
+    try:
+        assert client.get("/admin/memories", params=params).status_code == 422
+        assert client.get("/admin/worklist/summary", params=params).status_code == 422
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_admin_created_date_bounds_are_inclusive_utc_days(monkeypatch: MonkeyPatch) -> None:
+    client = _corpus_client(monkeypatch, _dated_seed())
+    try:
+        assert sorted(_list_ids(client, created_from="2026-12-01")) == ["x2", "x3", "x4"]
+        assert sorted(
+            _list_ids(client, created_from="2026-12-01", created_to="2026-12-01")
+        ) == ["x2", "x3"]
+        assert sorted(
+            _list_ids(client, created_from="2026-12-01", created_to="2026-12-02")
+        ) == ["x2", "x3", "x4"]
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_admin_created_datetime_upper_bound_is_exact(monkeypatch: MonkeyPatch) -> None:
+    client = _corpus_client(monkeypatch, _dated_seed())
+    try:
+        assert sorted(
+            _list_ids(client, created_to="2026-12-01T00:00:00+00:00")
+        ) == ["x1", "x2", "x6"]
+        assert sorted(
+            _list_ids(client, created_to="2026-12-01T00:00:00Z")
+        ) == ["x1", "x2", "x6"]
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_admin_created_offset_datetime_crosses_utc_midnight(monkeypatch: MonkeyPatch) -> None:
+    client = _corpus_client(monkeypatch, _dated_seed())
+    try:
+        # 2026-12-01T00:00+01:00 is 2026-11-30T23:00Z, so x1 and x6 (23:30Z) are in.
+        assert sorted(
+            _list_ids(client, created_from="2026-12-01T00:00:00+01:00")
+        ) == ["x1", "x2", "x3", "x4", "x6"]
+        assert sorted(_list_ids(client, created_from="2026-12-01")) == ["x2", "x3", "x4"]
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_admin_created_window_excludes_undated_rows(monkeypatch: MonkeyPatch) -> None:
+    client = _corpus_client(monkeypatch, _dated_seed())
+    try:
+        assert "x5" in _list_ids(client)
+        assert "x5" not in _list_ids(client, created_from="2000-01-01")
+        assert "x5" not in _list_ids(client, created_to="2100-01-01")
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_admin_created_window_combines_with_filters(monkeypatch: MonkeyPatch) -> None:
+    client = _corpus_client(monkeypatch, _dated_seed())
+    try:
+        window = {"created_from": "2026-12-01", "created_to": "2026-12-02"}
+        assert _list_ids(client, type="decision", **window) == ["x4"]
+        assert _list_ids(client, recent="7d", **window) == []
+        assert _list_ids(client, sort="created_asc", **window) == ["x2", "x3", "x4"]
+        paged = client.get(
+            "/admin/memories",
+            params={"page_size": 2, "page": 2, "sort": "created_asc", **window},
+        ).json()
+        assert paged["total_items"] == 3
+        assert [item["memory_id"] for item in paged["items"]] == ["x4"]
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_admin_worklist_summary_counts_match_list_totals_inside_window(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client = _corpus_client(monkeypatch, _dated_seed())
+    try:
+        window = {"created_from": "2026-11-30", "created_to": "2026-12-01"}
+        summary = client.get("/admin/worklist/summary", params=window).json()
+        # Fixed-date rows only: x1, x2, x3, x6. Stale and recent depend on the clock,
+        # so they are checked against the list totals below.
+        assert summary["total"] == 4
+        assert summary["untyped"] == 1
+        assert summary["duplicates"] == 0
+        for key, params in {
+            "total": {},
+            "untyped": {"type_missing": "true"},
+            "stale": {"stale": "true"},
+            "duplicates": {"duplicate": "true"},
+            "pending": {"pinned": "pending"},
+        }.items():
+            listed = client.get(
+                "/admin/memories", params={"page_size": 1, **window, **params}
+            ).json()
+            assert listed["total_items"] == summary[key], key
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_admin_memories_created_range_reports_utc_bounds(monkeypatch: MonkeyPatch) -> None:
+    client = _corpus_client(monkeypatch, _dated_seed())
+    try:
+        response = client.get("/admin/memories/created-range")
+        assert response.status_code == 200
+        assert response.json() == {
+            "earliest": "2026-11-30T23:30:00+00:00",
+            "latest": "2026-12-02T00:00:00+00:00",
+        }
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_admin_memories_created_range_is_null_for_empty_corpus(monkeypatch: MonkeyPatch) -> None:
+    client = _corpus_client(monkeypatch, {})
+    try:
+        response = client.get("/admin/memories/created-range")
+        assert response.status_code == 200
+        assert response.json() == {"earliest": None, "latest": None}
+    finally:
+        client.__exit__(None, None, None)
+
+
+# -----------------------------------------------------------------------
+# GET /admin/memories?pinned_first=  and  pinned_total
+# -----------------------------------------------------------------------
+
+
+def _pinned_route_seed() -> dict[str, dict[str, Any]]:
+    """Approved pins p1-p3, pending q1, plain r1-r3 (same shape as the service seed)."""
+    return {
+        "p1": {"id": "p1", "memory": "pin one", "metadata": {
+            "type": "decision", "pinned": True, "created_at": _iso_days_ago(10)}},
+        "p2": {"id": "p2", "memory": "pin two", "metadata": {
+            "type": "procedure", "pinned": True, "created_at": _iso_days_ago(1)}},
+        "p3": {"id": "p3", "memory": "pin three", "metadata": {
+            "type": "decision", "pinned": True, "project": "alpha",
+            "created_at": _iso_days_ago(5)}},
+        "q1": {"id": "q1", "memory": "pending pin", "metadata": {
+            "pinned": "pending", "project": "alpha", "created_at": _iso_days_ago(2)}},
+        "r1": {"id": "r1", "memory": "plain one", "metadata": {
+            "created_at": _iso_days_ago(0.5)}},
+        "r2": {"id": "r2", "memory": "plain two", "metadata": {
+            "type": "decision", "created_at": _iso_days_ago(20)}},
+        "r3": {"id": "r3", "memory": "plain three", "metadata": {"project": "alpha"}},
+    }
+
+
+def test_admin_list_pinned_first_orders_before_paging(monkeypatch: MonkeyPatch) -> None:
+    client = _corpus_client(monkeypatch, _pinned_route_seed())
+    try:
+        assert _list_ids(client, pinned_first="true") == [
+            "p2", "p3", "p1", "q1", "r1", "r2", "r3",
+        ]
+        pages = [
+            client.get(
+                "/admin/memories",
+                params={"pinned_first": "true", "page": number, "page_size": 2},
+            ).json()["items"]
+            for number in (1, 2)
+        ]
+        assert [item["memory_id"] for item in pages[0]] == ["p2", "p3"]
+        assert [item["memory_id"] for item in pages[1]] == ["p1", "q1"]
+        assert [item["pinned"] for item in pages[1]] == [True, "pending"]
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_admin_list_pinned_first_false_or_omitted_is_unchanged(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client = _corpus_client(monkeypatch, _pinned_route_seed())
+    try:
+        omitted = _list_ids(client)
+        assert _list_ids(client, pinned_first="false") == omitted
+        assert omitted == ["p1", "p2", "p3", "q1", "r1", "r2", "r3"]
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_admin_list_pinned_first_applies_sort_and_filters(monkeypatch: MonkeyPatch) -> None:
+    client = _corpus_client(monkeypatch, _pinned_route_seed())
+    try:
+        assert _list_ids(client, pinned_first="true", sort="created_asc") == [
+            "p1", "p3", "p2", "q1", "r2", "r1", "r3",
+        ]
+        assert _list_ids(client, pinned_first="true", type="decision") == [
+            "p3", "p1", "r2",
+        ]
+        assert _list_ids(client, pinned_first="true", project="alpha") == [
+            "p3", "q1", "r3",
+        ]
+        assert _list_ids(
+            client, pinned_first="true", created_from=_iso_days_ago(6)
+        ) == ["p2", "p3", "q1", "r1"]
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_admin_list_pinned_total_reports_approved_pins_across_pages(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client = _corpus_client(monkeypatch, _pinned_route_seed())
+    try:
+        body = client.get(
+            "/admin/memories",
+            params={"pinned_first": "true", "page": 1, "page_size": 1},
+        ).json()
+        assert body["total_items"] == 7
+        assert body["pinned_total"] == 3
+        assert client.get(
+            "/admin/memories", params={"project": "alpha", "page_size": 1}
+        ).json()["pinned_total"] == 1
+        assert client.get(
+            "/admin/memories", params={"pinned": "pending"}
+        ).json()["pinned_total"] == 0
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_admin_list_pinned_total_is_zero_without_pins(monkeypatch: MonkeyPatch) -> None:
+    client = _corpus_client(monkeypatch)
+    try:
+        body = client.get("/admin/memories").json()
+        assert body["pinned_total"] == 0
+        assert set(body) == {
+            "items", "page", "page_size", "total_items", "total_pages", "pinned_total",
+        }
+    finally:
+        client.__exit__(None, None, None)
+
+
+@pytest.mark.parametrize("value", ["maybe", "2"])
+def test_admin_list_pinned_first_rejects_invalid_boolean(
+    monkeypatch: MonkeyPatch, value: str
+) -> None:
+    client = _corpus_client(monkeypatch)
+    try:
+        response = client.get("/admin/memories", params={"pinned_first": value})
+        assert response.status_code == 422
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_admin_list_pinned_first_orders_postgres_fallback_rows(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MEM0_VISIT_DB_PATH", ":memory:")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    class _GetAllEmptyMemory(_FakeMemory):
+        def get_all(
+            self, *, user_id: str | None = None, agent_id: str | None = None,
+            run_id: str | None = None,
+        ) -> list[dict[str, Any]]:
+            return []
+
+    server = importlib.reload(importlib.import_module("server"))
+    app = server.create_app(memory_factory=_GetAllEmptyMemory, startup_enabled=False)
+    fallback_rows: list[tuple[str, dict[str, Any]]] = [
+        ("pg-plain", {"data": "plain", "user_id": "user-1",
+                      "created_at": "2026-01-01T00:00:00Z"}),
+        ("pg-pending", {"data": "pending", "user_id": "user-1", "pinned": "pending",
+                        "created_at": "2026-03-01T00:00:00Z"}),
+        ("pg-approved", {"data": "approved", "user_id": "user-1", "pinned": True,
+                         "created_at": "2026-02-01T00:00:00Z"}),
+    ]
+    app.state.admin_service._postgres_fallback_query = MagicMock(
+        return_value=fallback_rows
+    )
+    with TestClient(app) as client:
+        client.post("/configure", json=_MINIMAL_CONFIG)
+        body = client.get(
+            "/admin/memories",
+            params={"pinned_first": "true", "page": 1, "page_size": 20},
+        ).json()
+    assert [item["memory_id"] for item in body["items"]] == [
+        "pg-approved", "pg-pending", "pg-plain",
+    ]
+    assert body["pinned_total"] == 1
+
+
+# -----------------------------------------------------------------------
+# GET /admin/memories?visited=  (visit filter before paging)
+# -----------------------------------------------------------------------
+
+
+def _record_corpus_visits(client: Any, *memory_ids: str) -> None:
+    store = client.app.state.admin_service._visit_store
+    for memory_id in memory_ids:
+        store.record_visit(memory_id, reason="detail_open")
+
+
+def test_admin_list_visited_filter_keeps_visited_and_never_rows(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client = _corpus_client(monkeypatch, _pinned_route_seed())
+    try:
+        _record_corpus_visits(client, "p2", "r1")
+        assert _list_ids(client, visited="visited") == ["p2", "r1"]
+        assert _list_ids(client, visited="never") == ["p1", "p3", "q1", "r2", "r3"]
+        assert _list_ids(client) == ["p1", "p2", "p3", "q1", "r1", "r2", "r3"]
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_admin_list_visited_combines_with_project_and_pinned_first(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client = _corpus_client(monkeypatch, _pinned_route_seed())
+    try:
+        _record_corpus_visits(client, "p3", "q1", "p2")
+        body = client.get(
+            "/admin/memories",
+            params={
+                "project": "alpha", "pinned_first": "true",
+                "visited": "visited", "page_size": 20,
+            },
+        ).json()
+        assert [item["memory_id"] for item in body["items"]] == ["p3", "q1"]
+        assert body["total_items"] == 2
+        assert body["pinned_total"] == 1
+        windowed = client.get(
+            "/admin/memories",
+            params={
+                "created_from": _iso_days_ago(6), "pinned_first": "true",
+                "visited": "visited", "page_size": 20,
+            },
+        ).json()
+        assert [item["memory_id"] for item in windowed["items"]] == ["p2", "p3", "q1"]
+        assert windowed["pinned_total"] == 2
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_admin_list_visited_total_and_pages_reflect_filter(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client = _corpus_client(monkeypatch, _pinned_route_seed())
+    try:
+        _record_corpus_visits(client, "p2", "r1")
+        body = client.get(
+            "/admin/memories",
+            params={"visited": "never", "page": 2, "page_size": 2},
+        ).json()
+        assert body["total_items"] == 5
+        assert body["total_pages"] == 3
+        assert [item["memory_id"] for item in body["items"]] == ["q1", "r2"]
+        assert [item["freshness"]["last_visited_at"] for item in body["items"]] == [
+            None, None,
+        ]
+    finally:
+        client.__exit__(None, None, None)
+
+
+@pytest.mark.parametrize("value", ["maybe", "", "Visited", "1"])
+def test_admin_list_visited_rejects_unknown_value(
+    monkeypatch: MonkeyPatch, value: str
+) -> None:
+    client = _corpus_client(monkeypatch)
+    try:
+        response = client.get("/admin/memories", params={"visited": value})
+        assert response.status_code == 422
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_admin_list_visited_absent_is_unchanged(monkeypatch: MonkeyPatch) -> None:
+    client = _corpus_client(monkeypatch, _pinned_route_seed())
+    try:
+        _record_corpus_visits(client, "p2")
+        body = client.get("/admin/memories", params={"page_size": 2}).json()
+        assert body["total_items"] == 7
+        assert set(body) == {
+            "items", "page", "page_size", "total_items", "total_pages", "pinned_total",
+        }
     finally:
         client.__exit__(None, None, None)

@@ -6,8 +6,9 @@ Three data sources feed Grafana (http://localhost:3000 by default; override with
 | Path | Source | Store | Dashboards |
 | --- | --- | --- | --- |
 | Metrics | `mem0-server` `/metrics` | Prometheus | Overview, Retrieval Pipeline, Memory Operations |
-| Query/write events | `mem0-server` stdout (JSON lines) | Loki | **Query Misses**, **Hot Memories**, **Write Quality**, **Pinned** (pinned fetches only) |
+| Query/write events | `mem0-server` stdout (JSON lines) | Loki | **Query Misses**, **Hot Memories**, **Write Quality**, **Pinned** (pinned fetches only), **Merge and rework** (`rework`, `project_merge` events) |
 | Corpus state and memory text | `public.mem0_memories` | Postgres (read-only role `grafana_ro`) | **Decay**, **Write Quality** (corpus panels), **Pinned**, **Hot Memories** (*Top memories by hits*) |
+| Rework and merge state | `mem0_rework_runs`, `mem0_rework_proposals`, `mem0_merge_manifests` (non-text columns only) | Postgres (read-only role `grafana_ro`) | **Merge and rework** |
 
 This guide covers the event path (Loki + Alloy) and read-only Postgres corpus
 queries. Metrics show HTTP/operation activity; events show actual search/write
@@ -42,12 +43,14 @@ Loki labels are low-cardinality only; everything else stays in the log line and 
 | Label | Source | Notes |
 | --- | --- | --- |
 | `service` | static | always `mem0-server` |
-| `event` | JSON `event` | `query_event`, `memory_hit` or `write_event` |
+| `event` | JSON `event` | `query_event`, `memory_hit`, `write_event`, `rework` or `project_merge` |
 | `endpoint` | JSON `endpoint` | `search`, `retrieve`, `query`, `add` |
 | `user_id` | JSON `user_id` | omitted when empty |
 | `agent_id` | JSON `agent_id` | omitted when empty |
 | `project` | JSON `project` | omitted when empty |
 | `purpose` | JSON `purpose` | `pinned` on pinned fetches only; omitted otherwise |
+
+`rework` and `project_merge` lines carry no `endpoint`, `user_id`, `agent_id` or `project` label, so only `service` and `event` are set on them. Their fields (`op`, `action`, `error`, `error_type`, counts) are read with `| json` in the dashboard queries.
 
 Never made labels: `query`, `memory_id`, `request_id` (unbounded cardinality). Use `| json` for them.
 
@@ -66,7 +69,7 @@ Grafana does not depend on Loki: the Prometheus-based dashboards start even if L
 
 The read-only Postgres role for the memory text is created automatically: `docker compose up -d` (and `start.sh`) also runs the one-shot service `grafana-pg-init` (see [Memory text](#memory-text-postgres-read-only)). Normally no manual step is needed; see the fresh-database recovery below if it times out.
 
-Dashboards (folder root): **Mem0 - Query Misses** (`mem0-query-misses`), **Mem0 - Hot Memories** (`mem0-hot-memories`) and **Mem0 - Write Quality** (`mem0-write-quality`, the `write_event` path: outcomes, empty extraction, duplicate skips, type mix, failures, writes per project), and **Mem0 - Pinned** (`mem0-pinned`: pinned memories in Postgres, pinned fetches in Loki). Every Mem0 dashboard has a "Mem0 dashboards" dropdown to jump between them.
+Dashboards (folder root): **Mem0 - Query Misses** (`mem0-query-misses`), **Mem0 - Hot Memories** (`mem0-hot-memories`) and **Mem0 - Write Quality** (`mem0-write-quality`, the `write_event` path: outcomes, empty extraction, duplicate skips, type mix, failures, writes per project), **Mem0 - Pinned** (`mem0-pinned`: pinned memories in Postgres, pinned fetches in Loki), and **Mem0 — Merge and rework** (`mem0-merge-rework`: rework runs, LLM call budget, proposal review and merge history in Postgres; `rework` and `project_merge` events in Loki). Every Mem0 dashboard has a "Mem0 dashboards" dropdown to jump between them.
 
 Retention is **14 days** (`limits_config.retention_period: 336h` and `compactor.retention_enabled: true` in `loki/loki-config.yaml`). Compaction removes data roughly 2h after it expires. Loki is not published on a host port; only Grafana and Alloy reach it.
 
@@ -84,12 +87,12 @@ The logs never contain memory text. The *Top memories by hits* table on Hot Memo
 * The text is the **current** text in Postgres, not the text at the time of the hit. Deleted memories still appear (they have hits) with an empty `memory`.
 * The heatmap *Hot memories over time* keeps `memory_id` as row labels: Grafana 11.3 has no per-series lookup that could rename heatmap rows from another query. Use the table for the text.
 
-**Role `grafana_ro`.** Defined in `postgres/create-grafana-ro.sql` (idempotent): `LOGIN`, no superuser/createdb/createrole/replication, `CONNECTION LIMIT 5`, `CONNECT` on the database, `USAGE` on schema `public`, and a column-level `SELECT (id, payload)` on `public.mem0_memories` only (no `vector` column, no `SELECT *`, no other table). It also sets `default_transaction_read_only = on` and `statement_timeout = 5s`. Writes to real tables are refused by the privileges even if a session turns read-only off (the session can still create temp tables).
+**Role `grafana_ro`.** Defined in `postgres/create-grafana-ro.sql` (idempotent): `LOGIN`, no superuser/createdb/createrole/replication, `CONNECTION LIMIT 5`, `CONNECT` on the database, `USAGE` on schema `public`, and a column-level `SELECT (id, payload)` on `public.mem0_memories` (no `vector` column, no `SELECT *`). It also gets column-level `SELECT` on the non-text columns of `mem0_rework_runs`, `mem0_rework_proposals` and `mem0_merge_manifests` for the **Merge and rework** dashboard. Denied on purpose: the proposal text and reason (`new_text`, `old_texts`, `reason`, `group_ids`, `target_ids`), and the manifest `moved`, `deleted` (full rows with text) and `source_alias`. Counts come from the generated columns `moved_count` and `deleted_count`. It also sets `default_transaction_read_only = on` and `statement_timeout = 5s`. Writes to real tables are refused by the privileges even if a session turns read-only off (the session can still create temp tables).
 
-**Creation.** Postgres init scripts only run on an empty data dir, so the role is applied by the one-shot compose service `grafana-pg-init` (container `mem0-grafana-pg-init`, image `pgvector/pgvector:pg16`, `restart: "no"`). It starts after `postgres` and `mem0-server` are healthy, waits up to 5 minutes for `mem0-server` to create `public.mem0_memories` (fresh databases), applies the SQL and exits 0. On timeout it exits 1 with an error in `docker compose logs grafana-pg-init`. It re-runs harmlessly on every `docker compose up`. Grafana does **not** depend on it or on Postgres: if the role is missing or Postgres is down, Grafana and non-Postgres panels still work, but corpus panels fail; the Hot Memories table shows `memory_id` and `Hits` without a `memory` column and an error icon (`password authentication failed for user "grafana_ro"` or a connection error).
+**Creation.** Postgres init scripts only run on an empty data dir, so the role is applied by the one-shot compose service `grafana-pg-init` (container `mem0-grafana-pg-init`, image `pgvector/pgvector:pg16`, `restart: "no"`). It starts after `postgres` and `mem0-server` are healthy, waits up to 5 minutes for `mem0-server` to create `public.mem0_memories` and the rework and merge tables (fresh databases), applies the SQL and exits 0. `mem0-server` creates the rework and merge tables at startup (`ensure_admin_tables` in `server.py`, idempotent, also adds the `moved_count`/`deleted_count` columns to existing manifest tables); a failure there is logged and the services create the tables on first use, but the grants then wait until they exist. On timeout it exits 1 with an error in `docker compose logs grafana-pg-init`. It re-runs harmlessly on every `docker compose up`. Grafana does **not** depend on it or on Postgres: if the role is missing or Postgres is down, Grafana and non-Postgres panels still work, but corpus panels fail; the Hot Memories table shows `memory_id` and `Hits` without a `memory` column and an error icon (`password authentication failed for user "grafana_ro"` or a connection error).
 
 **Fresh-database recovery.** If initialization times out before the memory table
-exists, rerun `docker compose up grafana-pg-init` after the first memory has been
+(or the rework and merge tables) exists, rerun `docker compose up grafana-pg-init` after the first memory has been
 saved and the table exists. Also rerun it after `POST /reset` recreates the table.
 This restores the read-only role/grants; it does not require restarting Grafana.
 
@@ -114,6 +117,12 @@ Fallback (manual, same SQL): `./monitoring/postgres/create-grafana-ro.sh` (uses 
 | Extraction returns invalid output | Write Quality: *Extraction failures and failed writes* | `extraction_failed=true` = the LLM output did not match the schema; check `llm_model` and the policy version. `write failed` = the add raised; `error_type` names the exception class (`MemoryWriteError` for extraction or persistence failure, `ValueError` for an invalid request, `WritePendingError` or `WriteConflictError` for a capture_id clash, otherwise the backend's exception); see Memory Operations. |
 | New memories have no `type` | Write Quality: *Type mix of new memories*, *Corpus type mix* | `type_untyped` growing = the extractor stopped labelling (policy version or model); the corpus panel shows the overall share. |
 | Pinned memories are not reaching the agent | Pinned: *Empty-fetch rate*, *Rows returned vs cap*, *Pinned memories* table | Empty-fetch rate high while approved project pins exist = the pinned query finds nothing; check the table's `state` and `project`. `returned` at the dashed cap line (5 per scope) = that scope is full; the plugin leaves out the oldest extra pins. One pinned load is three `query_event`s (project pins, global pins, overview); the panels count only the project-pins request for the load and empty-fetch rates. |
+| A rework run stays `running` for minutes, or fails | Merge and rework: *Rework runs running now*, *Last rework runs*, *Rework run failures and failed group calls* | `groups_done` not moving while `running` = the LLM call is hanging (each call is cut at 60 s). `run_failed` with `error_type` = the run stopped on that exception. A `running` run after a server restart is never resumed: cancel it (`POST /admin/rework/runs/{id}/cancel`) and start a new run. |
+| Runs hit the LLM call cap | Merge and rework: *LLM calls per run vs the 300 cap* | A bar at 300 = the rest of the groups were not sent. Start a run on a smaller scope (one project, or explicit memory ids). |
+| Rework proposals pile up or are old | Merge and rework: *Pending proposals (backlog)*, *Oldest pending proposal (days)*, *Pending proposals by run* | Review the pending proposals of the oldest run in the CMS. Old pending = nobody reviews them. |
+| Many proposals end as `error` | Merge and rework: *Proposals by status*, *Rework run failures and failed group calls* | `error` = the reply was not a valid JSON list or the call failed or timed out (`group_stored` with `error=true`; the reason is on the proposal in Postgres). Check the model (`MEM0_LLM_MODEL`) and the timeout. |
+| Proposals are rejected or undone a lot | Merge and rework: *Acceptance rate (range)*, *Average confidence (range)*, *Undos* | Low acceptance = the model proposes changes the admin does not want; high confidence with low acceptance = over-confident model. Read the rejected rows in `mem0_rework_proposals` before changing the prompt. |
+| A merge moved or deleted the wrong memories | Merge and rework: *Merge history* (`state`, `moved`, `deleted`), *Undos*; *Merge events over time* | Undo the manifest in the CMS or with `POST /admin/merges/{id}/undo` (all or nothing; `409` with `conflicts` if the moved rows changed since). A second undo returns 409. |
 | Pending pin requests pile up | Pinned: *Pending pin requests*, *Oldest pending request (days)* | Review the `pending` rows in the CMS (approve or reject); an old oldest-pending value means nobody is reviewing. |
 ## LogQL per panel
 
@@ -192,6 +201,27 @@ Memory text is not in the logs: the *Top memories by hits* table reads it from P
 * **Rejecting an overview keeps the row**, so the bootstrap notice will not fire again for that project. To get a new overview, delete the overview in the CMS.
 * An admin text edit keeps an approved pin only when the text is unchanged; a text change resets it to `pending` for re-approval.
 * Do not log secrets in queries. If a project stores sensitive data, remove the `query` and `filters` fields at the source (`server/services/query_events.py`) rather than hiding them in dashboards.
+
+## Rework (LLM consolidation proposals)
+
+`/admin/rework/*` proposes consolidating similar memories and changes nothing until an admin applies a proposal. A run takes one project hash or up to 200 memory ids, groups memories whose stored vectors have cosine similarity of at least `MEM0_REWORK_SIMILARITY_THRESHOLD` (default 0.82, max 8 per group, singletons skipped), and makes one LLM call per remaining group (at most 300 calls per run, 60 s per call, one attempt, no replay). A reply that is not a strict JSON list is stored as an `error` proposal, never guessed at. Proposals (`UPDATE`, `MERGE`, `DROP`) live in `mem0_rework_proposals` and runs in `mem0_rework_runs`, both in the vector database. Apply, reject, undo and run start or cancel need `X-Admin-Token`. Apply keeps an approved pin approved (the admin approves the text change by applying it), DROP and MERGE snapshot the rows they delete (payload and vector) so undo can re-insert them, and a stale proposal (memory text changed since it was made) returns 409. Rework events are `{"event":"rework",...}` lines on the `mem0.events` logger with ids and counts only (on the **Merge and rework** dashboard). Runs are listed newest first at `GET /admin/rework/runs?page=&page_size=` (scope kind, project name, memory count, proposal counts, latest bulk). `POST /admin/rework/runs/{id}/bulk` (token, 202) applies or rejects every pending proposal of a finished run on a background thread: a stale apply counts as failed (`stale`) and changes nothing, one bulk per run (409 while running), and `POST .../bulk/cancel` stops before the next proposal. Bulk writes one `bulk_started` and one `bulk_finished` event line, with counts. Text rewrites go through `memory.update`, so mem0 history records them; DROP and MERGE deletes are plain SQL and leave no history row. Audit them in `mem0_rework_proposals`.
+`POST /admin/rework/proposals/{id}/delete` (token) deletes the memories of a pending or rejected proposal (all of them, or `memory_ids` as a subset, else 422) by SQL, snapshots them for undo and sets the proposal to `deleted` (`op="delete"` event, counts only); `POST .../proposals/{id}/undo` restores a deleted proposal's rows (existing ids are skipped) and returns it to `pending`, and `POST .../proposals/{id}/reopen` (token, rejected only, else 409) or bulk `reopen` sends rejected proposals back to `pending`.
+
+## Triage (per-memory proposal)
+
+`POST /admin/memories/{id}/triage` asks the LLM to propose `pin`, `delete` or `keep` for one memory. It changes nothing: the CMS applies a suggestion through the existing pin and delete endpoints. It needs no admin token, but each call costs an LLM request, so the rate limit is per process, not per deployment: 20 calls a minute in each worker (429 with `Retry-After`), which is about 20 × `MEM0_WORKERS` (default 4, so about 80 a minute), and one in-flight call per memory id (429). A call makes one attempt with a 60 s timeout and no replay (503 when the model is unavailable or times out); a reply that is not the strict JSON object `{action, confidence, reason}` is 502, never guessed at. A memory that is already pinned is answered `keep` with reason `already pinned` without any LLM call. The model sees the memory, its age and decay recency, its project (or that it is global), the project's approved overview and up to three stored memories with cosine similarity of at least 0.8 (taken from the stored vectors). Memory texts are JSON-escaped and wrapped in `<memory_text>` tags, and the system prompt tells the model to ignore instructions inside them. Each call writes one `{"event":"triage",...}` line on the `mem0.events` logger with `memory_id`, `action`, `confidence` and `ms` only (no text, no reason). No dashboard reads it yet, so triage activity is visible in Loki only through a LogQL query on `event="triage"`.
+
+## Merge and rework dashboard
+
+**Mem0 — Merge and rework** (`mem0-merge-rework`) reads `mem0_rework_runs`, `mem0_rework_proposals` and `mem0_merge_manifests` through `grafana_ro` (non-text columns only, see [Memory text](#memory-text-postgres-read-only)) and the `rework` and `project_merge` lines in Loki. Loki queries (the events carry `op` / `action` / `error` as JSON fields, not labels):
+
+```
+sum by (op) (count_over_time({service="mem0-server",event="rework"} | json op="op" | __error__="" [$__interval]))
+sum by (action) (count_over_time({service="mem0-server",event="project_merge"} | json action="action" | __error__="" [$__interval]))
+{service="mem0-server",event="rework"} | json op="op", error="error", error_type="error_type" | op="run_failed" or error="true"
+```
+
+Limits: a timed-out or malformed LLM reply is visible only as `group_stored` with `error=true`; its reason is stored on the proposal, not logged. Acceptance counts decisions by the proposal's `created_at`. Merge history shows the project names stored at merge time (a later rename is not reflected). Postgres panels are the current state; Loki keeps 14 days.
 
 ## Project names
 

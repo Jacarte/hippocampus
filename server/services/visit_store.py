@@ -68,6 +68,11 @@ CREATE TABLE IF NOT EXISTS visit_aggregates (
 );
 """
 
+# Memory ids bound per ``IN (...)`` statement by
+# :meth:`VisitStore.get_aggregates_for_memories`; keeps every statement under
+# SQLite's bound-variable limit (999 on older builds).
+_AGGREGATE_ID_CHUNK_SIZE = 500
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -490,14 +495,19 @@ class VisitStore:
         if not ids:
             return {}
 
+        rows: list[sqlite3.Row] = []
         connection = self._open()
         try:
-            placeholders = ",".join("?" for _ in ids)
-            rows = connection.execute(
-                f"SELECT memory_id, total_visits, last_visited_at "
-                f"FROM visit_aggregates WHERE memory_id IN ({placeholders})",
-                tuple(ids),
-            ).fetchall()
+            for start in range(0, len(ids), _AGGREGATE_ID_CHUNK_SIZE):
+                chunk = ids[start : start + _AGGREGATE_ID_CHUNK_SIZE]
+                placeholders = ",".join("?" for _ in chunk)
+                rows.extend(
+                    connection.execute(
+                        f"SELECT memory_id, total_visits, last_visited_at "
+                        f"FROM visit_aggregates WHERE memory_id IN ({placeholders})",
+                        tuple(chunk),
+                    ).fetchall()
+                )
         finally:
             self._release(connection)
 
