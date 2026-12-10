@@ -1,31 +1,46 @@
-import { createBrowserRouter } from 'react-router-dom'
+import { Navigate, createBrowserRouter, type RouteObject } from 'react-router-dom'
 import { AppShell } from '../components/app-shell.tsx'
+import { AddPage } from '../routes/add-page.tsx'
+import { LibraryPage } from '../routes/library-page.tsx'
 import { MemoryDetailPage } from '../routes/memory-detail-page.tsx'
-import { MemoriesPage } from '../routes/memories-page.tsx'
-import { OverviewPage } from '../routes/overview-page.tsx'
 import { PendingPinsPage } from '../routes/pending-pins-page.tsx'
+import { WorklistPage } from '../routes/worklist-page.tsx'
 
-export const router = createBrowserRouter([
+/**
+ * SPA routes. None of them starts with an API prefix (`/admin`, `/memories`, `/search`, ...), so a
+ * browser refresh on any of these reaches the SPA rather than the backend proxy.
+ */
+export const appRoutes: RouteObject[] = [
   {
     path: '/',
     element: <AppShell />,
     children: [
       {
         index: true,
-        element: <OverviewPage />,
+        element: <Navigate to="/worklist" replace />,
       },
       {
-        path: 'memories',
-        element: <MemoriesPage />,
+        path: 'worklist',
+        element: <WorklistPage />,
+      },
+      {
+        path: 'library',
+        element: <LibraryPage />,
+      },
+      {
+        path: 'library/:memoryId',
+        element: <MemoryDetailPage />,
       },
       {
         path: 'pins',
         element: <PendingPinsPage />,
       },
       {
-        path: 'memories/:memoryId',
-        element: <MemoryDetailPage />,
+        path: 'add',
+        element: <AddPage />,
       },
     ],
   },
-])
+]
+
+export const router = createBrowserRouter(appRoutes)

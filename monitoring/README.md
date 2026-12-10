@@ -183,6 +183,10 @@ Memory text is not in the logs: the *Top memories by hits* table reads it from P
 * An admin text edit keeps an approved pin only when the text is unchanged; a text change resets it to `pending` for re-approval.
 * Do not log secrets in queries. If a project stores sensitive data, remove the `query` and `filters` fields at the source (`server/services/query_events.py`) rather than hiding them in dashboards.
 
+## Project names
+
+The Decay dashboard names projects from a static `names` VALUES list in its SQL. The CMS does not read that list: it resolves names in `server/services/project_names.py` as alias (table `mem0_project_aliases`, renamed in the CMS) > name derived from `project_id` > legacy list (`server/services/legacy_project_names.json`, a copy of the dashboard list) > `unknown <hash>`. The dashboard list is still static, so a name set in the CMS does not show here until the dashboard reads `mem0_project_aliases`.
+
 ## Troubleshooting
 
 No data in the dashboards:

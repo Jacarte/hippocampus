@@ -28,6 +28,12 @@ export type PinnedFilter = 'true' | 'pending'
 /** Decision accepted by `POST /admin/memories/{memory_id}/pin`. */
 export type PinDecision = 'approve' | 'reject' | 'unpin'
 
+/** Creation windows accepted by `GET /admin/memories` as `recent`. */
+export type RecentWindow = '24h'
+
+/** Sort orders accepted by `GET /admin/memories`; the default is the store order. */
+export type MemorySort = 'created_desc' | 'created_asc' | 'recency_asc'
+
 export type AdminMemoryFilters = PaginationInput & {
   scope?: ScopeKind
   scopeId?: string
@@ -35,7 +41,19 @@ export type AdminMemoryFilters = PaginationInput & {
   type?: string
   project?: string
   pinned?: PinnedFilter
+  /** Only memories with no `metadata.type`. */
+  typeMissing?: boolean
+  /** Only memories whose recency score is below the server's stale threshold. */
+  stale?: boolean
+  /** Only memories whose text repeats another memory's. */
+  duplicate?: boolean
+  /** Only memories created inside the window; the server uses the same window as the worklist's `recent_24h` count. */
+  recent?: RecentWindow
+  sort?: MemorySort
 }
+
+/** Where the server took the half-life from; `fallback` means no explicit value and no known type. */
+export type HalfLifeSource = 'explicit' | 'type' | 'fallback'
 
 export type PopularitySummary = {
   total_visits: number
@@ -48,11 +66,41 @@ export type FreshnessSummary = {
   created_at: string | null
   decay_half_life_days: number | null
   ttl_expires_at: string | null
+  /** Optional: servers before the worklist change omit these fields. */
+  recency_score?: number | null
+  effective_half_life_days?: number | null
+  half_life_source?: HalfLifeSource | null
+}
+
+/** Queue sizes from `GET /admin/worklist/summary`. */
+export type WorklistSummary = {
+  total: number
+  pending: number
+  untyped: number
+  stale: number
+  duplicates: number
+  recent_24h: number
+  recent_7d: number
 }
 
 export type AuditSummary = {
   impersonated_by?: string | null
   copied_from?: Record<string, unknown> | null
+}
+
+/** Where a project's display name came from: a user alias, the id, a legacy list, or nothing known. */
+export type ProjectNameSource = 'alias' | 'derived' | 'legacy' | 'unknown'
+
+/** A project as the server names it. `hash` is the stable id; `name` is what the CMS shows. */
+export type ProjectRef = {
+  hash: string
+  name: string
+  source: ProjectNameSource
+}
+
+/** One row of `GET /admin/projects`, most memories first. */
+export type ProjectSummary = ProjectRef & {
+  count: number
 }
 
 export type AdminMemorySummary = {
@@ -63,6 +111,8 @@ export type AdminMemorySummary = {
   metadata: Record<string, unknown> | null
   popularity?: PopularitySummary
   freshness?: FreshnessSummary
+  /** Optional: servers before the project names change omit this field. */
+  project?: ProjectRef
 }
 
 export type AdminMemoryDetail = AdminMemorySummary & {

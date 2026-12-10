@@ -23,9 +23,14 @@ database (``":memory:"``) without touching the real ``MEM0_VISIT_DB_PATH``.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
+import time
+from collections import Counter
+from collections.abc import Callable
 from copy import deepcopy
+from datetime import datetime, timezone
 from typing import Any, Literal
 
 from api_models import (
@@ -35,14 +40,23 @@ from api_models import (
     AdminScopesResponse,
     AdminMemoryCopyRequest,
     AdminMemoryCreateRequest,
+    AdminMemorySort,
     AdminMemoryUpdateRequest,
     AdminPopularityInfo,
+    AdminRecentWindow,
     CopiedFromInfo,
     ScopeType,
     VisitReason,
 )
 
 from .anchor_service import AnchorService
+from .project_names import (
+    PostgresProjectAliasStore,
+    ProjectAliasStore,
+    ProjectDirectory,
+    build_project_directory,
+    project_hash_from_scope_id,
+)
 from .pinned_memory import (
     PINNED_METADATA_KEY,
     PINNED_PENDING,
@@ -50,6 +64,7 @@ from .pinned_memory import (
     preserve_pinned,
     strip_pinned,
 )
+from .retrieval_service import HeuristicReranker
 from .tracing import trace_backend_operation
 from .visit_store import VisitAggregates, VisitStore
 
@@ -69,6 +84,62 @@ _COPIED_FROM_METADATA_KEY: str = "copied_from"
 #: Metadata key for the impersonation stamp.
 _IMPERSONATED_BY_METADATA_KEY: str = "impersonated_by"
 
+#: Metadata key for the explicit half-life that the server applies to decay.
+_DECAY_HALF_LIFE_METADATA_KEY: str = "decay_half_life_days"
+
+#: Half-life written by ``POST /admin/memories/{id}/keep``: effectively no decay.
+_KEEP_HALF_LIFE_DAYS: float = 3650.0
+
+#: Recency below this value is "stale" in the worklist (same cut-off the CMS shows).
+STALE_RECENCY_THRESHOLD: float = 0.05
+
+#: Worklist "recent" windows, measured from the displayed ``created_at``.
+_RECENT_WINDOW_SECONDS: dict[str, float] = {
+    "recent_24h": 24 * 3600.0,
+    "recent_7d": 7 * 24 * 3600.0,
+}
+
+#: How long a project directory read for a detail response is reused.
+_PROJECT_DIRECTORY_TTL_SECONDS: float = 30.0
+
+#: Scorer that supplies the retrieval service's recency and half-life
+#: formulas. Only its pure methods are used, so the decay math is not copied.
+_RECENCY_SCORER: HeuristicReranker = HeuristicReranker()
+
+
+class _ProjectDirectoryCache:
+    """Hold one project directory for a short TTL, with write invalidation.
+
+    ``invalidate`` bumps a generation counter, so a load that started before
+    a write cannot store its older directory after the invalidation.
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._generation = 0
+        self._entry: tuple[float, ProjectDirectory] | None = None
+
+    @property
+    def generation(self) -> int:
+        return self._generation
+
+    def get(self) -> ProjectDirectory | None:
+        if self._entry is None:
+            return None
+        stored_at, directory = self._entry
+        if self._clock() - stored_at >= _PROJECT_DIRECTORY_TTL_SECONDS:
+            self._entry = None
+            return None
+        return directory
+
+    def put(self, directory: ProjectDirectory, generation: int) -> None:
+        if generation == self._generation:
+            self._entry = (self._clock(), directory)
+
+    def invalidate(self) -> None:
+        self._generation += 1
+        self._entry = None
+
 
 class AdminMemoryNotFoundError(ValueError):
     """Raised when a memory addressed by id does not exist.
@@ -76,6 +147,10 @@ class AdminMemoryNotFoundError(ValueError):
     Routes that need a 404 use this subclass; other admin paths keep raising
     plain ``ValueError`` and map to 400.
     """
+
+
+class AdminProjectAliasNotFoundError(AdminMemoryNotFoundError):
+    """Raised when ``DELETE /admin/projects/{hash}`` has no alias to remove."""
 
 
 # ---------------------------------------------------------------------------
@@ -285,6 +360,8 @@ class AdminService:
             memory metadata in the same way as the public
             :class:`~services.memory_service.MemoryService`.  When omitted,
             a default :class:`AnchorService` is instantiated.
+        project_alias_store: Backing store for CMS project names.  When
+            omitted, the ``mem0_project_aliases`` PostgreSQL table is used.
     """
 
     def __init__(
@@ -292,9 +369,12 @@ class AdminService:
         *,
         visit_store: VisitStore | None = None,
         anchor_service: AnchorService | None = None,
+        project_alias_store: ProjectAliasStore | None = None,
     ) -> None:
         self._visit_store = visit_store or VisitStore()
         self._anchor_service = anchor_service or AnchorService()
+        self._project_alias_store = project_alias_store or PostgresProjectAliasStore()
+        self._project_directory_cache = _ProjectDirectoryCache()
 
     # -- introspection ----------------------------------------------------
 
@@ -479,6 +559,7 @@ class AdminService:
             metadata=prepared_metadata,
             **{scope_param: scope_id},
         )
+        self._project_directory_cache.invalidate()
         memory_id = _extract_memory_id_from_add_result(result)
         if not memory_id:
             memory_id = self._extract_memory_id(result)
@@ -547,6 +628,7 @@ class AdminService:
             data=text,
             metadata=prepared_metadata,
         )
+        self._project_directory_cache.invalidate()
 
         # mem0's update() return shape varies across versions and backends;
         # see :func:`_normalize_update_response` for the full compatibility
@@ -558,7 +640,8 @@ class AdminService:
 
         try:
             record = self._anchor_service.normalize_record(normalized)
-            return self._assemble_detail_item(record)
+            project_directory = self._cached_project_directory(memory_instance)
+            return self._assemble_detail_item(record, project_directory)
         except AttributeError as exc:
             logger = logging.getLogger(__name__)
             logger.error(
@@ -611,6 +694,7 @@ class AdminService:
             data=self._extract_content(existing),
             metadata=self._stamp_write_metadata({PINNED_METADATA_KEY: pinned_value}),
         )
+        self._project_directory_cache.invalidate()
         return self.get_memory(memory_instance, memory_id)
 
     def delete_memory(
@@ -634,6 +718,7 @@ class AdminService:
             raise ValueError(f"memory {memory_id!r} not found")
         trace_backend_operation("admin.delete_memory", memory_id=memory_id)
         memory_instance.delete(memory_id=memory_id)
+        self._project_directory_cache.invalidate()
         return {"memory_id": memory_id, "deleted": True}
 
     def delete_empty_memories(self, memory_instance: Any) -> dict[str, Any]:
@@ -670,6 +755,7 @@ class AdminService:
                 logger.warning("Failed to delete empty memory %s", memory_id, exc_info=True)
                 continue
             deleted_count += 1
+        self._project_directory_cache.invalidate()
 
         return {
             "deleted_count": deleted_count,
@@ -753,6 +839,7 @@ class AdminService:
             metadata=target_metadata,
             **{target_param: target_scope_id},
         )
+        self._project_directory_cache.invalidate()
         target_memory_id = _extract_memory_id_from_add_result(result)
         if not target_memory_id:
             normalized_result = (
@@ -784,6 +871,11 @@ class AdminService:
         type: str | None = None,
         project: str | None = None,
         pinned: Literal["true", "pending"] | None = None,
+        type_missing: bool = False,
+        stale: bool = False,
+        duplicate: bool = False,
+        recent: AdminRecentWindow | None = None,
+        sort: AdminMemorySort | None = None,
     ) -> dict[str, Any]:
         """List memories with normalized aggregates.
 
@@ -806,9 +898,26 @@ class AdminService:
 
         When *type* or *project* is provided the listing is further filtered
         by exact case-insensitive metadata matches. ``type`` matches
-        ``metadata.type``; ``project`` matches either ``metadata.project`` or
+        ``metadata.type`` (or ``metadata.memory_type`` when ``type`` is
+        absent); ``project`` matches either ``metadata.project`` or
         ``metadata.project_id``. Empty/whitespace-only values are treated as
         no filter. These metadata filters are also applied **before** paging.
+
+        Worklist filters, also applied **before** paging:
+
+        * ``type_missing`` keeps rows whose ``metadata.type`` (else
+          ``memory_type``) is absent, blank, or not a string.
+        * ``stale`` keeps rows whose recency is below
+          :data:`STALE_RECENCY_THRESHOLD`, using the retrieval decay formula.
+        * ``duplicate`` keeps rows whose normalized content hash occurs more
+          than once among the records loaded for this request.  For an
+          unscoped listing that is the whole corpus.
+        * ``recent`` keeps rows whose displayed ``created_at`` is within the
+          last ``24h`` or ``7d``; the same windows as the summary's
+          ``recent_24h`` / ``recent_7d``.
+        * ``sort`` orders the rows: ``created_desc`` / ``created_asc`` by the
+          displayed ``created_at`` (undated rows last), ``recency_asc`` by
+          recency, most stale first.  ``None`` keeps the store order.
 
         Args:
             memory_instance: The mem0 memory instance to read from.
@@ -829,6 +938,12 @@ class AdminService:
                 whitespace-only means no filter.
             pinned: ``"true"`` keeps approved pins, ``"pending"`` keeps
                 requested pins; ``None`` means no filter.
+            type_missing: ``True`` keeps rows without a usable ``type``.
+            stale: ``True`` keeps rows with recency below the threshold.
+            duplicate: ``True`` keeps rows in a duplicate-content group.
+            recent: ``"24h"`` or ``"7d"`` keeps rows created inside that
+                window; ``None`` means no filter.
+            sort: Sort order (see above); ``None`` keeps the store order.
 
         Returns:
             A dict with ``items``, ``page``, ``page_size``, ``total_items``,
@@ -849,6 +964,7 @@ class AdminService:
         normalized_type = (type or "").strip()
         normalized_project = (project or "").strip()
         scope_provided = scope is not None and scope_id is not None and bool(scope_id)
+        now_timestamp = _now_timestamp()
 
         # ``scope_provided`` is the guard: when it is true, both
         # ``scope`` and ``scope_id`` are non-None.  Pre-bind the
@@ -900,32 +1016,18 @@ class AdminService:
                 page_size=page_size,
                 has_query=bool(normalized_query),
             )
-            try:
-                raw_records = memory_instance.get_all()
-            except Exception:
-                raw_records = []
-            # Fall back to PostgreSQL if mem0 get_all() returned nothing
-            if not raw_records:
-                try:
-                    raw_records = self._load_postgres_fallback_records()
-                except Exception:
-                    raw_records = []
+            raw_records = self._load_unscoped_records(memory_instance)
 
-        # Unwrap dict-wrapped response from mem0 2.0.0 and other
-        # dict-shaped backends.  ``_unwrap_results`` is a no-op for bare
-        # lists and for ``None`` / unrecognised shapes.
-        raw_records = _unwrap_results(raw_records)
+        # Project names are derived from the whole corpus, so a scoped listing
+        # reads the unscoped corpus for them.
+        project_directory = self._project_directory(
+            self._load_unscoped_records(memory_instance) if scope_provided else raw_records
+        )
+        items = self._normalized_records(raw_records)
 
-        items = self._anchor_service.normalize_payload(raw_records) or []
-        if not isinstance(items, list):
-            items = list(items) if items else []
-        # ``AnchorService.normalize_payload`` normalises (and may clear)
-        # the ``anchor`` field on each record.  Fallback rows store
-        # anchors as ``{"created_at": "..."}`` only, so the normalize
-        # step would wipe the synthesised anchor.  Re-inject the
-        # stashed top-level anchor for fallback records and strip the
-        # private marker before the records reach the list extractor.
-        self._restore_fallback_anchors(items)
+        # Duplicate groups count the whole loaded corpus, so they are taken
+        # before any other filter narrows the rows.
+        duplicate_counts = self._content_hash_counts(items) if duplicate else None
 
         if normalized_query:
             needle = normalized_query.casefold()
@@ -944,8 +1046,7 @@ class AdminService:
             type_needle = normalized_type.casefold()
 
             def _matches_type(record: Any) -> bool:
-                metadata = self._safe_metadata(record)
-                memory_type = metadata.get("type") if metadata else None
+                memory_type = _memory_type_of(self._safe_metadata(record))
                 return (
                     isinstance(memory_type, str)
                     and memory_type.casefold() == type_needle
@@ -958,13 +1059,19 @@ class AdminService:
 
             def _matches_project(record: Any) -> bool:
                 metadata = self._safe_metadata(record)
-                if not metadata:
+                if metadata:
+                    for key in ("project", "project_id"):
+                        value = metadata.get(key)
+                        if isinstance(value, str) and value.casefold() == project_needle:
+                            return True
+                project_hash = project_hash_from_scope_id(
+                    self._extract_scope_from_record(record)[1]
+                )
+                if project_hash is None:
                     return False
-                for key in ("project", "project_id"):
-                    value = metadata.get(key)
-                    if isinstance(value, str) and value.casefold() == project_needle:
-                        return True
-                return False
+                if project_hash == normalized_project:
+                    return True
+                return project_directory.resolve(project_hash).name.casefold() == project_needle
 
             items = [record for record in items if _matches_project(record)]
 
@@ -975,6 +1082,43 @@ class AdminService:
                 if pinned_state(self._safe_metadata(record))
                 == (True if pinned == "true" else "pending")
             ]
+
+        if type_missing:
+            items = [
+                record
+                for record in items
+                if not _has_usable_type(self._safe_metadata(record))
+            ]
+
+        if duplicate_counts is not None:
+            items = [
+                record
+                for record in items
+                if self._is_duplicate(record, duplicate_counts)
+            ]
+
+        if recent is not None:
+            recent_cutoff = now_timestamp - _RECENT_WINDOW_SECONDS[f"recent_{recent}"]
+            items = [
+                record
+                for record in items
+                if _created_at_or_after(
+                    record, self._safe_metadata(record), recent_cutoff
+                )
+            ]
+
+        if stale:
+            items = [
+                record
+                for record in items
+                if _recency_for(
+                    record, self._safe_metadata(record), now_timestamp
+                )
+                < STALE_RECENCY_THRESHOLD
+            ]
+
+        if sort is not None:
+            items = self._sorted_records(items, sort, now_timestamp)
 
         total_items = len(items)
         start = (page - 1) * page_size
@@ -1002,6 +1146,8 @@ class AdminService:
                     scope_id=narrowed_scope_id,
                     aggregates_by_id=aggregates,
                     max_total=max_total,
+                    now_timestamp=now_timestamp,
+                    project_directory=project_directory,
                 )
                 for record in page_items
             ]
@@ -1016,6 +1162,8 @@ class AdminService:
                         scope_id=item_scope_id,
                         aggregates_by_id=aggregates,
                         max_total=max_total,
+                        now_timestamp=now_timestamp,
+                        project_directory=project_directory,
                     )
                 )
 
@@ -1026,6 +1174,142 @@ class AdminService:
             "total_items": total_items,
             "total_pages": total_pages,
         }
+
+    def worklist_summary(self, memory_instance: Any) -> dict[str, int]:
+        """Count the worklist queues over the whole corpus in one scan.
+
+        Reads the same record source as the unscoped :meth:`list_memories`
+        (mem0 ``get_all`` with the PostgreSQL fallback) and applies the same
+        predicates as the list filters, so each count equals the
+        ``total_items`` of the matching list query.
+
+        Returns:
+            A dict with ``total``, ``pending`` (``pinned == "pending"``),
+            ``untyped`` (no usable ``metadata.type`` or ``memory_type``),
+            ``stale`` (recency below :data:`STALE_RECENCY_THRESHOLD`), ``duplicates`` (rows in a
+            duplicate-content group), ``recent_24h`` and ``recent_7d``
+            (``created_at`` within the window).
+        """
+        now_timestamp = _now_timestamp()
+        items = self._normalized_records(self._load_unscoped_records(memory_instance))
+        duplicate_counts = self._content_hash_counts(items)
+        recent_cutoffs = {
+            name: now_timestamp - window
+            for name, window in _RECENT_WINDOW_SECONDS.items()
+        }
+        counts = {
+            "total": len(items),
+            "pending": 0,
+            "untyped": 0,
+            "stale": 0,
+            "duplicates": 0,
+            "recent_24h": 0,
+            "recent_7d": 0,
+        }
+        for record in items:
+            metadata = self._safe_metadata(record)
+            if pinned_state(metadata) == PINNED_PENDING:
+                counts["pending"] += 1
+            if not _has_usable_type(metadata):
+                counts["untyped"] += 1
+            if _recency_for(record, metadata, now_timestamp) < STALE_RECENCY_THRESHOLD:
+                counts["stale"] += 1
+            if self._is_duplicate(record, duplicate_counts):
+                counts["duplicates"] += 1
+            for name, cutoff in recent_cutoffs.items():
+                if _created_at_or_after(record, metadata, cutoff):
+                    counts[name] += 1
+        return counts
+
+    # -- project names ----------------------------------------------------
+
+    def list_projects(self, memory_instance: Any) -> list[dict[str, Any]]:
+        """Return every project with its name, source, and memory count.
+
+        One scan of the unscoped corpus (the same source as
+        :meth:`list_memories`).  Sorted by ``count`` descending, then hash.
+
+        Returns:
+            Dicts shaped like :class:`AdminProjectEntry`.
+        """
+        return self._project_directory(
+            self._load_unscoped_records(memory_instance)
+        ).listing()
+
+    def set_project_alias(
+        self, memory_instance: Any, project_hash: str, name: str
+    ) -> dict[str, Any]:
+        """Save *name* as the alias of *project_hash* and return its entry.
+
+        Args:
+            memory_instance: The mem0 memory instance to count memories in.
+            project_hash: 12- or 24-char project hash (validated by the route).
+            name: Readable name; the route has already trimmed and length-checked it.
+
+        Returns:
+            A dict shaped like :class:`AdminProjectEntry`.
+        """
+        trace_backend_operation("admin.set_project_alias", project_hash=project_hash)
+        self._project_alias_store.set(project_hash, name)
+        self._project_directory_cache.invalidate()
+        return self._project_directory(
+            self._load_unscoped_records(memory_instance)
+        ).entry(project_hash)
+
+    def delete_project_alias(
+        self, memory_instance: Any, project_hash: str
+    ) -> dict[str, Any]:
+        """Remove the alias of *project_hash* and return the resolved entry.
+
+        Raises:
+            AdminProjectAliasNotFoundError: When no alias is saved for the hash.
+        """
+        trace_backend_operation("admin.delete_project_alias", project_hash=project_hash)
+        deleted = self._project_alias_store.delete(project_hash)
+        self._project_directory_cache.invalidate()
+        if not deleted:
+            raise AdminProjectAliasNotFoundError(
+                f"no alias saved for project {project_hash!r}"
+            )
+        return self._project_directory(
+            self._load_unscoped_records(memory_instance)
+        ).entry(project_hash)
+
+    def keep_memory(self, memory_instance: Any, memory_id: str) -> dict[str, Any]:
+        """Mark a memory as one that should not decay.
+
+        Writes ``metadata.decay_half_life_days`` = 3650 through the same
+        update path as :meth:`set_memory_pin`: only that key is sent, mem0
+        merges it into the stored metadata, and the text is written back
+        unchanged.  ``pinned`` is therefore never touched.
+
+        Args:
+            memory_instance: The mem0 memory instance to write to.
+            memory_id: Identifier of the memory to keep.
+
+        Returns:
+            A dict shaped like :class:`AdminMemoryDetailResponse`.
+
+        Raises:
+            AdminMemoryNotFoundError: When the memory does not exist.
+        """
+        existing = memory_instance.get(memory_id)
+        if existing is None:
+            raise AdminMemoryNotFoundError(f"memory {memory_id!r} not found")
+        trace_backend_operation(
+            "admin.keep_memory",
+            memory_id=memory_id,
+            impersonator=ADMIN_IMPERSONATOR,
+        )
+        memory_instance.update(
+            memory_id=memory_id,
+            data=self._extract_content(existing),
+            metadata=self._stamp_write_metadata(
+                {_DECAY_HALF_LIFE_METADATA_KEY: _KEEP_HALF_LIFE_DAYS}
+            ),
+        )
+        self._project_directory_cache.invalidate()
+        return self.get_memory(memory_instance, memory_id)
 
     def get_memory(self, memory_instance: Any, memory_id: str) -> dict[str, Any]:
         """Scaffold: return a detail payload for *memory_id*.
@@ -1051,7 +1335,8 @@ class AdminService:
             if isinstance(raw, dict)
             else raw
         )
-        return self._assemble_detail_item(record)
+        project_directory = self._cached_project_directory(memory_instance)
+        return self._assemble_detail_item(record, project_directory)
 
     # -- visit path (delegates to VisitStore) ----------------------------
 
@@ -1157,6 +1442,8 @@ class AdminService:
         scope_id: str,
         aggregates_by_id: dict[str, VisitAggregates],
         max_total: int,
+        project_directory: ProjectDirectory,
+        now_timestamp: float | None = None,
     ) -> dict[str, Any]:
         """Build a list-item payload from a raw memory record.
 
@@ -1182,6 +1469,9 @@ class AdminService:
                 the page (computed once per call to avoid per-row lookups).
             max_total: The peak ``total_visits`` across all memories
                 (denominator for ``visit_ratio``).
+            project_directory: Names and counts for the request's corpus.
+            now_timestamp: Epoch seconds used for the recency score; the
+                current time when omitted.
 
         Returns:
             A dict shaped like :class:`AdminMemoryListItem`.
@@ -1204,8 +1494,121 @@ class AdminService:
             "metadata": metadata,
             "pinned": pinned_state(metadata),
             "popularity": self._popularity_payload(aggregate, max_total),
-            "freshness": self._freshness_payload(aggregate, metadata, record),
+            "freshness": self._freshness_payload(
+                aggregate, metadata, record, now_timestamp=now_timestamp
+            ),
+            "project": project_directory.project_ref(scope_id),
         }
+
+    def _load_unscoped_records(self, memory_instance: Any) -> list[Any]:
+        """Return every raw record for the unscoped listing and the summary.
+
+        Asks mem0 for all memories and falls back to the PostgreSQL table
+        when mem0 returns nothing.  Errors from either source yield an
+        empty list rather than failing the request.
+        """
+        try:
+            raw_records = memory_instance.get_all()
+        except Exception:
+            raw_records = []
+        # Fall back to PostgreSQL if mem0 get_all() returned nothing
+        if not raw_records:
+            try:
+                raw_records = self._load_postgres_fallback_records()
+            except Exception:
+                raw_records = []
+        return raw_records
+
+    def _cached_project_directory(self, memory_instance: Any) -> ProjectDirectory:
+        """Return the project directory for a detail response, reusing a recent read.
+
+        Lists, summaries and project listings do not use this cache: they read
+        the corpus themselves so their counts are never stale.
+        """
+        cached = self._project_directory_cache.get()
+        if cached is not None:
+            return cached
+        generation = self._project_directory_cache.generation
+        directory = self._project_directory(self._load_unscoped_records(memory_instance))
+        self._project_directory_cache.put(directory, generation)
+        return directory
+
+    def _project_directory(self, corpus: Any) -> ProjectDirectory:
+        """Build the project names and counts for raw corpus records.
+
+        A failure to read the alias table is logged and the directory falls
+        back to derived, legacy, and unknown names.
+        """
+        try:
+            aliases = self._project_alias_store.load()
+        except Exception:
+            logger.warning(
+                "project aliases unavailable; using derived and legacy names",
+                exc_info=True,
+            )
+            aliases = {}
+        return build_project_directory(_unwrap_results(corpus), aliases)
+
+    def _normalized_records(self, raw_records: Any) -> list[Any]:
+        """Unwrap, normalise and re-anchor raw records for the admin pipeline.
+
+        ``_unwrap_results`` handles dict-wrapped mem0 responses.
+        ``AnchorService.normalize_payload`` may clear fallback anchors, which
+        :meth:`_restore_fallback_anchors` puts back.
+        """
+        records = _unwrap_results(raw_records)
+        items = self._anchor_service.normalize_payload(records) or []
+        if not isinstance(items, list):
+            items = list(items) if items else []
+        self._restore_fallback_anchors(items)
+        return items
+
+    def _content_hash_counts(self, records: list[Any]) -> Counter[str]:
+        """Count how many records share each normalized content hash.
+
+        Records with blank content have no hash and are not counted, so
+        empty memories never form a duplicate group.
+        """
+        counts: Counter[str] = Counter()
+        for record in records:
+            content_hash = _content_hash(self._extract_content(record))
+            if content_hash is not None:
+                counts[content_hash] += 1
+        return counts
+
+    def _is_duplicate(self, record: Any, counts: Counter[str]) -> bool:
+        """Return True when *record*'s content hash occurs more than once."""
+        content_hash = _content_hash(self._extract_content(record))
+        return content_hash is not None and counts[content_hash] > 1
+
+    @staticmethod
+    def _sorted_records(
+        records: list[Any], sort: AdminMemorySort, now_timestamp: float
+    ) -> list[Any]:
+        """Order records by *sort*; ties keep store order.
+
+        ``created_*`` sorts put rows without a parseable ``created_at`` last
+        in either direction.  ``recency_asc`` puts the most stale rows first.
+        """
+        if sort == "recency_asc":
+            return sorted(
+                records,
+                key=lambda record: _recency_for(
+                    record, _safe_metadata_of(record), now_timestamp
+                ),
+            )
+        dated: list[tuple[float, Any]] = []
+        undated: list[Any] = []
+        for record in records:
+            created_timestamp = HeuristicReranker._parse_timestamp(
+                _record_created_at(_safe_metadata_of(record), record)
+            )
+            if created_timestamp is None:
+                undated.append(record)
+            else:
+                dated.append((created_timestamp, record))
+        dated.sort(key=lambda pair: pair[0], reverse=sort == "created_desc")
+        return [record for _, record in dated] + undated
 
     def _load_postgres_fallback_records(self) -> list[dict[str, Any]]:
         """Load fallback records from the PostgreSQL ``mem0_memories`` table.
@@ -1466,7 +1869,9 @@ class AdminService:
             metadata[PINNED_METADATA_KEY] = record[PINNED_METADATA_KEY]
         return metadata
 
-    def _assemble_detail_item(self, record: dict[str, Any]) -> dict[str, Any]:
+    def _assemble_detail_item(
+        self, record: dict[str, Any], project_directory: ProjectDirectory
+    ) -> dict[str, Any]:
         """Build a detail-item payload from a raw memory record.
 
         The shape mirrors :class:`AdminMemoryDetailResponse` in
@@ -1489,6 +1894,8 @@ class AdminService:
         Args:
             record: A normalized mem0 record (post
                 :meth:`AnchorService.normalize_payload`).
+            project_directory: Names and counts for the corpus the record
+                belongs to.
 
         Returns:
             A dict shaped like :class:`AdminMemoryDetailResponse`.
@@ -1513,6 +1920,7 @@ class AdminService:
                 impersonated_by=self._extract_impersonated_by(metadata),
                 copied_from=self._extract_copied_from(metadata),
             ),
+            "project": project_directory.project_ref(scope_id),
         }
 
     def _stamp_write_metadata(
@@ -1581,6 +1989,8 @@ class AdminService:
         aggregate: VisitAggregates,
         metadata: dict[str, Any] | None,
         record: dict[str, Any] | None = None,
+        *,
+        now_timestamp: float | None = None,
     ) -> AdminFreshnessInfo:
         """Build an :class:`AdminFreshnessInfo` payload from store + metadata.
 
@@ -1607,24 +2017,30 @@ class AdminService:
                 ``decay_half_life_days``, and ``ttl_expires_at``.
             record: The raw memory record (or ``None``); used as a
                 fallback source for ``created_at`` from the ``anchor``
-                object when ``metadata`` has no ``created_at``.
+                object when ``metadata`` has no ``created_at``, and as the
+                top-level ``created_at`` source for the recency score.
+            now_timestamp: Epoch seconds for the recency score; the current
+                time when omitted.
 
         Returns:
             An :class:`AdminFreshnessInfo` Pydantic model.
         """
-        created_at = _extract_created_at(metadata)
-        if created_at is None and isinstance(record, dict):
-            anchor = record.get("anchor")
-            if isinstance(anchor, dict):
-                anchor_ts = anchor.get("created_at")
-                if isinstance(anchor_ts, str):
-                    created_at = anchor_ts
+        half_life_days, half_life_source = HeuristicReranker._half_life_with_source(
+            metadata or {}
+        )
         return AdminFreshnessInfo(
             last_visited_at=aggregate.last_visited_at,
             never_visited=aggregate.never_visited,
-            created_at=created_at,
+            created_at=_record_created_at(metadata, record),
             decay_half_life_days=_extract_decay_half_life_days(metadata),
             ttl_expires_at=_extract_ttl_expires_at(metadata),
+            recency_score=_recency_for(
+                record,
+                metadata,
+                _now_timestamp() if now_timestamp is None else now_timestamp,
+            ),
+            effective_half_life_days=half_life_days,
+            half_life_source=half_life_source,
         )
 
     @staticmethod
@@ -1801,18 +2217,104 @@ def _extract_created_at(metadata: dict[str, Any] | None) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _record_created_at(
+    metadata: dict[str, Any] | None, record: dict[str, Any] | None
+) -> str | None:
+    """Return the displayed ``created_at``: top-level, then metadata, then the anchor.
+
+    The top-level payload field comes first because mem0 ``get`` returns the
+    stored ``created_at`` there, while ``metadata`` may not carry one.
+    """
+    if isinstance(record, dict):
+        top_level = record.get("created_at")
+        if isinstance(top_level, str) and top_level:
+            return top_level
+    created_at = _extract_created_at(metadata)
+    if created_at is None and isinstance(record, dict):
+        anchor = record.get("anchor")
+        if isinstance(anchor, dict):
+            anchor_ts = anchor.get("created_at")
+            if isinstance(anchor_ts, str):
+                created_at = anchor_ts
+    return created_at
+
+
+def _recency_for(
+    record: Any, metadata: dict[str, Any] | None, now_timestamp: float
+) -> float:
+    """Return the retrieval service's recency score for a stored record.
+
+    The record is shaped the way the retrieval scorer reads a candidate:
+    top-level ``created_at`` first, then ``metadata``.
+    """
+    candidate: dict[str, Any] = dict(record) if isinstance(record, dict) else {}
+    candidate["metadata"] = metadata or {}
+    return _RECENCY_SCORER._recency_score(candidate, now_timestamp=now_timestamp)
+
+
+def _memory_type_of(metadata: dict[str, Any] | None) -> Any:
+    """Return the stored type as the retrieval service reads it: ``type``, else ``memory_type``."""
+    if not isinstance(metadata, dict):
+        return None
+    return metadata.get("type") or metadata.get("memory_type")
+
+
+def _has_usable_type(metadata: dict[str, Any] | None) -> bool:
+    """Return True when the stored memory type is a non-blank string."""
+    memory_type = _memory_type_of(metadata)
+    return isinstance(memory_type, str) and bool(memory_type.strip())
+
+
+def _created_at_or_after(
+    record: Any, metadata: dict[str, Any] | None, cutoff: float
+) -> bool:
+    """Return True when the displayed ``created_at`` parses to ``cutoff`` or later."""
+    created_timestamp = HeuristicReranker._parse_timestamp(
+        _record_created_at(metadata, record)
+    )
+    return created_timestamp is not None and created_timestamp >= cutoff
+
+
+def _safe_metadata_of(record: Any) -> dict[str, Any] | None:
+    """Return ``record['metadata']`` when it is a dict, else ``None``."""
+    if not isinstance(record, dict):
+        return None
+    metadata = record.get("metadata")
+    return metadata if isinstance(metadata, dict) else None
+
+
+def _content_hash(content: str) -> str | None:
+    """Return sha256 of the casefolded, whitespace-collapsed content.
+
+    ``None`` when the content is blank.
+    """
+    normalized = " ".join(content.casefold().split())
+    if not normalized:
+        return None
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def _now_timestamp() -> float:
+    """Return the current time as epoch seconds (UTC)."""
+    return datetime.now(timezone.utc).timestamp()
+
+
 def _extract_decay_half_life_days(
     metadata: dict[str, Any] | None,
-) -> int | None:
-    """Return ``decay_half_life_days`` from metadata, or ``None``."""
+) -> float | None:
+    """Return an explicit positive ``decay_half_life_days``, or ``None``.
+
+    Accepts ints and floats like the retrieval service does; booleans and
+    non-positive values are ignored.
+    """
     if not isinstance(metadata, dict):
         return None
     value = metadata.get("decay_half_life_days")
     if isinstance(value, bool):
-        # Pydantic distinguishes bool from int; reject booleans.
+        # Pydantic distinguishes bool from number; reject booleans.
         return None
-    if isinstance(value, int) and value >= 1:
-        return value
+    if isinstance(value, (int, float)) and value > 0:
+        return float(value)
     return None
 
 

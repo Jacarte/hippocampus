@@ -15,15 +15,20 @@ function clearAdminToken(): void {
   sessionStorage.removeItem(ADMIN_TOKEN_STORAGE_KEY)
 }
 
-/** Tracks whether an admin token is stored for this session; pages use it to show the token prompt. */
+/**
+ * Admin token for pin decisions. The prompt opens only when a pin action needs a token and none is
+ * stored (`ensureToken`), or after the server rejects the stored one (`rejectToken`).
+ */
 export function useAdminToken() {
   const [hasToken, setHasToken] = useState(() => getAdminToken() !== null)
+  const [promptOpen, setPromptOpen] = useState(false)
 
   const saveToken = (token: string) => {
     const trimmed = token.trim()
     if (trimmed === '') return
     setAdminToken(trimmed)
     setHasToken(true)
+    setPromptOpen(false)
   }
 
   const clearToken = () => {
@@ -31,5 +36,21 @@ export function useAdminToken() {
     setHasToken(false)
   }
 
-  return { hasToken, saveToken, clearToken }
+  /** Call before a pin request: true when it may be sent; otherwise the prompt opens and nothing is sent. */
+  const ensureToken = (): boolean => {
+    if (hasToken) return true
+    setPromptOpen(true)
+    return false
+  }
+
+  /** Call when the server answers 401: the stored token is dropped and the prompt asks again. */
+  const rejectToken = () => {
+    clearAdminToken()
+    setHasToken(false)
+    setPromptOpen(true)
+  }
+
+  const dismissPrompt = () => setPromptOpen(false)
+
+  return { hasToken, promptOpen, saveToken, clearToken, ensureToken, rejectToken, dismissPrompt }
 }

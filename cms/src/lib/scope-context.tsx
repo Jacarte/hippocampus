@@ -1,31 +1,11 @@
-import { createContext, useContext, useState, type ReactNode } from 'react'
-import type { PinnedFilter, ScopeKind } from './api/types.ts'
-
-type ScopeContextValue = {
-  scope: ScopeKind
-  setScope: (s: ScopeKind) => void
-  scopeId: string
-  setScopeId: (id: string) => void
-  query: string
-  setQuery: (q: string) => void
-  typeFilter: string
-  setTypeFilter: (t: string) => void
-  projectFilter: string
-  setProjectFilter: (p: string) => void
-  pinnedFilter: PinnedFilter | undefined
-  setPinnedFilter: (p: PinnedFilter | undefined) => void
-  refreshKey: number
-  triggerRefresh: () => void
-  totalMemoryCount: number | undefined
-  setTotalMemoryCount: (c: number | undefined) => void
-}
-
-const ScopeContext = createContext<ScopeContextValue | null>(null)
+import { useState, type ReactNode } from 'react'
+import type { PinnedFilter, ScopeKind, ScopeSelection } from './api/types.ts'
+import { ScopeContext } from './scope-state.ts'
 
 export function ScopeProvider({ children }: { children: ReactNode }) {
   const [scope, setScope] = useState<ScopeKind>('user')
   const [scopeId, setScopeId] = useState('')
-  const [query, setQuery] = useState('')
+  const [impersonation, setImpersonation] = useState<ScopeSelection>({ scope: 'user', scopeId: '' })
   const [typeFilter, setTypeFilter] = useState('')
   const [projectFilter, setProjectFilter] = useState('')
   const [pinnedFilter, setPinnedFilter] = useState<PinnedFilter | undefined>()
@@ -41,8 +21,8 @@ export function ScopeProvider({ children }: { children: ReactNode }) {
         setScope,
         scopeId,
         setScopeId,
-        query,
-        setQuery,
+        impersonation,
+        setImpersonation,
         typeFilter,
         setTypeFilter,
         projectFilter,
@@ -58,10 +38,4 @@ export function ScopeProvider({ children }: { children: ReactNode }) {
       {children}
     </ScopeContext.Provider>
   )
-}
-
-export function useScopeContext(): ScopeContextValue {
-  const ctx = useContext(ScopeContext)
-  if (!ctx) throw new Error('useScopeContext must be used within ScopeProvider')
-  return ctx
 }

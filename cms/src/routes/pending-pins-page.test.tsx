@@ -12,6 +12,7 @@ vi.mock('../lib/api/admin.ts', () => ({
     listMemories: vi.fn(),
     getHealth: vi.fn(),
     listScopes: vi.fn(),
+    listProjects: vi.fn(() => Promise.resolve([])),
     getMemoryDetail: vi.fn(),
     createMemory: vi.fn(),
     updateMemory: vi.fn(),
@@ -53,6 +54,7 @@ describe('PendingPinsPage', () => {
     setPinnedMock.mockReset()
     sessionStorage.clear()
     localStorage.clear()
+    sessionStorage.setItem('hippocampus.adminToken', 'stored')
   })
 
   afterEach(() => {
@@ -139,7 +141,8 @@ describe('PendingPinsPage', () => {
     expect(listMemoriesMock).toHaveBeenCalledTimes(1)
   })
 
-  it('prompts for the admin token when none is stored and saves it to sessionStorage only', async () => {
+  it('asks for the token on the first pin decision when none is stored, and saves it to sessionStorage only', async () => {
+    sessionStorage.clear()
     listMemoriesMock.mockResolvedValue({
       items: [pendingMemory('p1', 'Needs a token.')],
       page: 1,
@@ -149,7 +152,12 @@ describe('PendingPinsPage', () => {
     })
 
     renderPage()
-    fireEvent.change(await screen.findByLabelText('Admin token'), { target: { value: '  s3cret  ' } })
+    expect(screen.queryByLabelText('Admin token')).not.toBeInTheDocument()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    expect(setPinnedMock).not.toHaveBeenCalled()
+
+    fireEvent.change(screen.getByLabelText('Admin token'), { target: { value: '  s3cret  ' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save token' }))
 
     expect(sessionStorage.getItem('hippocampus.adminToken')).toBe('s3cret')
@@ -157,15 +165,23 @@ describe('PendingPinsPage', () => {
     expect(screen.getByText('Admin token set for this session.')).toBeInTheDocument()
   })
 
-  it('clears a stored token and prompts again', async () => {
+  it('clears a stored token, and the next pin decision asks for it again', async () => {
     sessionStorage.setItem('hippocampus.adminToken', 'kept-for-now')
-    listMemoriesMock.mockResolvedValue({ items: [], page: 1, page_size: 100, total_items: 0, total_pages: 1 })
+    listMemoriesMock.mockResolvedValue({
+      items: [pendingMemory('p1', 'Clear me.')],
+      page: 1,
+      page_size: 100,
+      total_items: 1,
+      total_pages: 1,
+    })
 
     renderPage()
     fireEvent.click(await screen.findByRole('button', { name: 'Clear token' }))
 
     expect(sessionStorage.getItem('hippocampus.adminToken')).toBeNull()
-    expect(screen.getByLabelText('Admin token')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    expect(await screen.findByLabelText('Admin token')).toBeInTheDocument()
+    expect(setPinnedMock).not.toHaveBeenCalled()
   })
 
   it('on 401 shows the rejected-token message, drops the token, and prompts again', async () => {

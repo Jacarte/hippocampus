@@ -6,7 +6,7 @@ import re
 from collections import Counter
 from collections.abc import Sequence
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 
 from .tracing import (
     current_request_id,
@@ -1593,12 +1593,20 @@ class HeuristicReranker:
 
     @classmethod
     def _half_life_days(cls, metadata: dict[str, Any]) -> float:
-        """Return the half-life in days for a memory's metadata.
+        """Return the half-life in days for a memory's metadata."""
+        half_life_days, _ = cls._half_life_with_source(metadata)
+        return half_life_days
+
+    @classmethod
+    def _half_life_with_source(
+        cls, metadata: dict[str, Any]
+    ) -> tuple[float, Literal["explicit", "type", "fallback"]]:
+        """Return the half-life in days and where it came from.
 
         An explicit positive ``decay_half_life_days`` wins; otherwise the value
-        is derived from the memory type.  Non-numeric and non-positive values
-        are ignored because a zero or negative half-life has no meaningful
-        curve (``AdminFreshnessInfo`` likewise requires it to be > 0).
+        is derived from the memory type, and unknown or missing types use the
+        fallback.  Non-numeric and non-positive values are ignored because a
+        zero or negative half-life has no meaningful curve.
         """
         explicit_half_life = metadata.get("decay_half_life_days")
         if (
@@ -1606,14 +1614,12 @@ class HeuristicReranker:
             and not isinstance(explicit_half_life, bool)
             and explicit_half_life > 0
         ):
-            return float(explicit_half_life)
+            return float(explicit_half_life), "explicit"
 
         memory_type = metadata.get("type") or metadata.get("memory_type")
-        if isinstance(memory_type, str):
-            return cls._DEFAULT_HALF_LIFE_DAYS.get(
-                memory_type, cls._FALLBACK_HALF_LIFE_DAYS
-            )
-        return cls._FALLBACK_HALF_LIFE_DAYS
+        if isinstance(memory_type, str) and memory_type in cls._DEFAULT_HALF_LIFE_DAYS:
+            return cls._DEFAULT_HALF_LIFE_DAYS[memory_type], "type"
+        return cls._FALLBACK_HALF_LIFE_DAYS, "fallback"
 
     @staticmethod
     def _parse_timestamp(value: Any) -> float | None:

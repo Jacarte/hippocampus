@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
+import { AdminTokenPrompt, AdminTokenStatus } from '../components/admin-token-prompt.tsx'
+import { MemoryRow } from '../components/memory-row.tsx'
 import { Link } from 'react-router-dom'
-import { Panel } from '../components/panel.tsx'
-import { AdminTokenPrompt } from '../components/admin-token-prompt.tsx'
 import { adminApi } from '../lib/api/admin.ts'
 import { useAdminToken } from '../lib/admin-token.ts'
 import type { AdminMemorySummary, PinDecision } from '../lib/api/types.ts'
@@ -46,6 +46,7 @@ export function PendingPinsPage() {
   }, [reloadKey])
 
   const handleDecision = async (memoryId: string, decision: Extract<PinDecision, 'approve' | 'reject'>) => {
+    if (!adminToken.ensureToken()) return
     setBusyIds((prev) => new Set(prev).add(memoryId))
     setActionError(null)
     try {
@@ -53,7 +54,7 @@ export function PendingPinsPage() {
       setReloadKey((k) => k + 1)
     } catch (err) {
       setActionError(describePinError(err))
-      if (isAdminTokenRejected(err)) adminToken.clearToken()
+      if (isAdminTokenRejected(err)) adminToken.rejectToken()
     } finally {
       setBusyIds((prev) => {
         const next = new Set(prev)
@@ -67,69 +68,61 @@ export function PendingPinsPage() {
 
   return (
     <div className="page-stack">
-      <Panel
-        eyebrow="pins"
-        title="Pending pins"
-        subtitle="Memories an agent asked to pin. Approved pins are recalled for every session; rejected ones lose the pending marker."
-        action={<span className="count-badge">{totalItems === undefined ? '…' : `${count} pending`}</span>}
-      >
-        <AdminTokenPrompt hasToken={adminToken.hasToken} onSave={adminToken.saveToken} onClear={adminToken.clearToken} />
-        {loading && <p className="memory-status-text">Loading…</p>}
-        {loadError && <p className="memory-status-text is-error">{loadError}</p>}
-        {actionError && <p className="memory-status-text is-error">{actionError}</p>}
+      <header className="page-header">
+        <div className="page-heading-row">
+          <h1 className="page-title">Pins</h1>
+          <span className="count-badge">{totalItems === undefined ? '…' : `${count} pending`}</span>
+        </div>
+        <p className="page-copy">
+          Memories an agent asked to pin. Approved pins are recalled for every session; rejected ones lose the pending marker.
+        </p>
+      </header>
 
-        {!loading && !loadError && items.length === 0 && (
-          <p className="memory-status-text">No pending pins</p>
-        )}
+      <AdminTokenPrompt open={adminToken.promptOpen} onSave={adminToken.saveToken} onCancel={adminToken.dismissPrompt} />
+      {adminToken.hasToken && <AdminTokenStatus onClear={adminToken.clearToken} />}
+      {actionError && (
+        <p className="form-error" role="alert">
+          {actionError}
+        </p>
+      )}
 
-        {!loading && !loadError && items.length > 0 && (
-          <div className="memory-grid">
-            {items.map((memory) => {
-              const busy = busyIds.has(memory.memory_id)
-              return (
-                <article key={memory.memory_id} className="memory-card">
-                  <div className="scope-tag-row">
-                    <span className="scope-tag">
-                      {memory.scope}:{memory.scope_id}
-                    </span>
-                    <span className="scope-tag pin-tag is-pending">pending</span>
-                  </div>
-                  <p className="memory-summary">{memory.content}</p>
-                  <div className="memory-card-footer">
-                    <Link className="button-text is-link" to={`/memories/${memory.memory_id}`}>
+      {loading && <p className="status-text">Loading…</p>}
+      {loadError && <p className="status-text is-error">{loadError}</p>}
+
+      {!loading && !loadError && items.length === 0 && <p className="empty-text">No pending pins</p>}
+
+      {!loading && !loadError && items.length > 0 && (
+        <ul className="memory-list" aria-label="Pending pins">
+          {items.map((memory) => {
+            const busy = busyIds.has(memory.memory_id)
+            return (
+              <MemoryRow
+                key={memory.memory_id}
+                memory={memory}
+                actions={
+                  <>
+                    <button type="button" className="button is-compact" disabled={busy} onClick={() => handleDecision(memory.memory_id, 'approve')}>
+                      Approve
+                    </button>
+                    <button type="button" className="button-ghost is-compact" disabled={busy} onClick={() => handleDecision(memory.memory_id, 'reject')}>
+                      Reject
+                    </button>
+                    <Link className="button-text" to={`/library/${memory.memory_id}`}>
                       Details
                     </Link>
-                    <div className="summary-actions">
-                      <button
-                        type="button"
-                        className="button"
-                        disabled={busy}
-                        onClick={() => handleDecision(memory.memory_id, 'approve')}
-                      >
-                        Approve
-                      </button>
-                      <button
-                        type="button"
-                        className="button-ghost"
-                        disabled={busy}
-                        onClick={() => handleDecision(memory.memory_id, 'reject')}
-                      >
-                        Reject
-                      </button>
-                    </div>
-                  </div>
-                </article>
-              )
-            })}
-          </div>
-        )}
+                  </>
+                }
+              />
+            )
+          })}
+        </ul>
+      )}
 
-        {!loading && !loadError && totalItems !== undefined && totalItems > items.length && (
-          <p className="memory-status-text">
-            Showing the first {items.length} of {totalItems} pending pins.
-          </p>
-        )}
-      </Panel>
+      {!loading && !loadError && totalItems !== undefined && totalItems > items.length && (
+        <p className="helper-text">
+          Showing the first {items.length} of {totalItems} pending pins.
+        </p>
+      )}
     </div>
   )
 }

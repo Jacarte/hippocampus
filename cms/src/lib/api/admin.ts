@@ -6,6 +6,8 @@ import type {
   AdminMemoryFilters,
   AdminMemoryListResponse,
   AdminScopesResponse,
+  ProjectSummary,
+  WorklistSummary,
   CopyAdminMemoryRequest,
   CopyAdminMemoryResponse,
   CreateAdminMemoryRequest,
@@ -37,6 +39,18 @@ export const adminApi = {
   listScopes(): Promise<AdminScopesResponse> {
     return apiClient.get('/admin/scopes')
   },
+  getWorklistSummary(): Promise<WorklistSummary> {
+    return apiClient.get('/admin/worklist/summary')
+  },
+  listProjects(): Promise<ProjectSummary[]> {
+    return apiClient.get('/admin/projects')
+  },
+  setProjectAlias(hash: string, name: string): Promise<ProjectSummary> {
+    return apiClient.put(`/admin/projects/${encodeURIComponent(hash)}`, { name })
+  },
+  clearProjectAlias(hash: string): Promise<void> {
+    return apiClient.delete(`/admin/projects/${encodeURIComponent(hash)}`)
+  },
   listMemories(filters: AdminMemoryFilters): Promise<AdminMemoryListResponse> {
     const query = buildQueryString({
       scope: filters.scope,
@@ -47,6 +61,11 @@ export const adminApi = {
       type: filters.type,
       project: filters.project,
       pinned: filters.pinned,
+      type_missing: filters.typeMissing ? 'true' : undefined,
+      stale: filters.stale ? 'true' : undefined,
+      duplicate: filters.duplicate ? 'true' : undefined,
+      recent: filters.recent,
+      sort: filters.sort,
     })
 
     return apiClient.get(`/admin/memories${query}`)
@@ -71,6 +90,9 @@ export const adminApi = {
       payload,
       token === null ? undefined : { 'X-Admin-Token': token },
     )
+  },
+  keepMemory(memoryId: string): Promise<AdminMemoryDetail> {
+    return apiClient.post(`/admin/memories/${memoryId}/keep`)
   },
   recordVisit(memoryId: string, payload: VisitMemoryRequest): Promise<VisitMemoryResponse> {
     return apiClient.post(`/admin/memories/${memoryId}/visits`, payload)

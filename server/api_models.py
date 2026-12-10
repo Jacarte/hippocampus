@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 
 class Message(BaseModel):
@@ -333,8 +333,9 @@ class AdminFreshnessInfo(BaseModel):
       ``deriveHalfLifeDays(type)`` rule and the conditional
       ``ttl_expires_at`` 0.25 multiplier described in the plugin.
 
-    The CMS owns the recency formula; the backend exposes raw fields
-    only and never computes a combined plugin score at this layer.
+    ``recency_score``, ``effective_half_life_days`` and ``half_life_source``
+    are computed by the retrieval service's decay formula so the worklist
+    stale queue matches ``/retrieve``.  They are not combined with popularity.
     """
 
     last_visited_at: str | None = Field(
@@ -362,13 +363,13 @@ class AdminFreshnessInfo(BaseModel):
             "CMS as the reference point for age-based decay computation."
         ),
     )
-    decay_half_life_days: int | None = Field(
+    decay_half_life_days: float | None = Field(
         default=None,
-        ge=1,
+        gt=0,
         description=(
-            "Half-life in days for plugin-authority decay computation "
-            "(e.g. 30 for ``decision``-type memories).  When ``None`` the "
-            "CMS applies ``deriveHalfLifeDays(type)`` from the plugin."
+            "Explicit positive half-life in days from ``metadata``, as stored. "
+            "``None`` when the metadata has no explicit half-life; use "
+            "``effective_half_life_days`` for the value the server applies."
         ),
     )
     ttl_expires_at: str | None = Field(
@@ -377,6 +378,32 @@ class AdminFreshnessInfo(BaseModel):
             "Optional ISO 8601 timestamp after which the memory is "
             "considered TTL-expired.  When present and in the past, the "
             "CMS multiplies recency by 0.25 per the plugin formula."
+        ),
+    )
+    recency_score: float | None = Field(
+        default=None,
+        ge=0,
+        le=1,
+        description=(
+            "Recency in 0..1 from the retrieval service's decay formula "
+            "(``0.5 ** (age_days / half_life)``, quartered when the TTL has "
+            "passed, 0.5 when no ``created_at`` is parseable).  Stale when "
+            "below 0.05."
+        ),
+    )
+    effective_half_life_days: float | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Half-life in days the server applies: the explicit value, else "
+            "the type default, else the fallback."
+        ),
+    )
+    half_life_source: Literal["explicit", "type", "fallback"] | None = Field(
+        default=None,
+        description=(
+            "Where ``effective_half_life_days`` came from: ``explicit`` "
+            "(metadata), ``type`` (per-type default) or ``fallback``."
         ),
     )
 
@@ -404,8 +431,44 @@ class AdminAuditInfo(BaseModel):
 PinnedState = Literal[True, "pending"] | None
 """Pin state read from ``metadata.pinned``: approved, requested, or not pinned."""
 
+ProjectNameSource = Literal["alias", "derived", "legacy", "unknown"]
+"""How an admin project name was resolved (see ``services/project_names.py``)."""
+
 AdminPinDecision = Literal["approve", "reject", "unpin"]
 """Admin decision applied by ``POST /admin/memories/{memory_id}/pin``."""
+
+AdminMemorySort = Literal["created_desc", "created_asc", "recency_asc"]
+"""Sort order accepted by ``GET /admin/memories?sort=``."""
+
+AdminRecentWindow = Literal["24h", "7d"]
+"""Creation window accepted by ``GET /admin/memories?recent=``."""
+
+
+PROJECT_HASH_PATTERN = r"^[0-9a-f]{12}(?:[0-9a-f]{12})?$"
+"""Path pattern for ``/admin/projects/{hash}``: 12-char legacy or 24-char hash."""
+
+
+class AdminProjectRef(BaseModel):
+    """Project a memory belongs to, with its readable name."""
+
+    hash: str = Field(description="Segment after ':project:' in the scope id.")
+    name: str = Field(description="Display name after alias/derived/legacy/unknown resolution.")
+    source: ProjectNameSource = Field(description="Where the name came from.")
+
+
+class AdminProjectEntry(AdminProjectRef):
+    """One row of ``GET /admin/projects`` (and the reply to rename/reset)."""
+
+    count: int = Field(ge=0, description="Memories under this project hash.")
+
+
+class AdminProjectAliasRequest(BaseModel):
+    """Request body for ``PUT /admin/projects/{hash}``."""
+
+    name: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=80),
+    ] = Field(description="Readable project name, 1-80 characters after trimming.")
 
 
 class AdminMemoryListItem(BaseModel):
@@ -428,6 +491,10 @@ class AdminMemoryListItem(BaseModel):
     )
     freshness: AdminFreshnessInfo = Field(
         description="Decay-input freshness raw fields.",
+    )
+    project: AdminProjectRef | None = Field(
+        default=None,
+        description="Project of the memory's scope id; null for non-project scopes.",
     )
 
 
@@ -491,6 +558,10 @@ class AdminMemoryDetailResponse(BaseModel):
     )
     audit: AdminAuditInfo = Field(
         description="Audit/provenance metadata for admin actions.",
+    )
+    project: AdminProjectRef | None = Field(
+        default=None,
+        description="Project of the memory's scope id; null for non-project scopes.",
     )
 
 

@@ -8,17 +8,21 @@ from typing import Annotated, Any, Literal
 
 logger = logging.getLogger(__name__)
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from mem0 import Memory
 
 from api_models import (
+    PROJECT_HASH_PATTERN,
     AdminMemoryCopyRequest,
+    AdminProjectAliasRequest,
     AdminMemoryCreateRequest,
     AdminMemoryPinRequest,
+    AdminMemorySort,
     AdminMemoryUpdateRequest,
     AdminMemoryVisitRequest,
+    AdminRecentWindow,
     AdminScopesResponse,
     CapabilitiesResponse,
     MemoryCreate,
@@ -412,8 +416,9 @@ def create_app(
             default=None,
             description=(
                 "Optional case-insensitive exact filter on metadata.project "
-                "or metadata.project_id. Whitespace-only is treated as no "
-                "filter."
+                "or metadata.project_id, or on the project hash (exact) or its "
+                "resolved name (case-insensitive). Whitespace-only is treated "
+                "as no filter."
             ),
         ),
         pinned: Literal["true", "pending"] | None = Query(
@@ -421,6 +426,44 @@ def create_app(
             description=(
                 "Optional pin-state filter on metadata.pinned: 'true' for "
                 "approved pins, 'pending' for requested pins."
+            ),
+        ),
+        type_missing: bool = Query(
+            default=False,
+            description=(
+                "When true, keep only memories without a usable metadata.type "
+                "(absent, blank, or not a string)."
+            ),
+        ),
+        stale: bool = Query(
+            default=False,
+            description=(
+                "When true, keep only memories whose retrieval recency is "
+                "below 0.05."
+            ),
+        ),
+        duplicate: bool = Query(
+            default=False,
+            description=(
+                "When true, keep only memories whose normalized content "
+                "(casefolded, whitespace collapsed) occurs more than once."
+            ),
+        ),
+        recent: AdminRecentWindow | None = Query(
+            default=None,
+            description=(
+                "Keep only memories created within the last '24h' or '7d', "
+                "the same windows as the worklist summary's recent_24h and "
+                "recent_7d. Omitted means no filter. Combines with the other "
+                "filters and with sort."
+            ),
+        ),
+        sort: AdminMemorySort | None = Query(
+            default=None,
+            description=(
+                "Sort order: 'created_desc', 'created_asc' (by created_at, "
+                "undated last) or 'recency_asc' (most stale first). Omitted "
+                "keeps the store order."
             ),
         ),
     ) -> dict[str, Any]:
@@ -449,7 +492,8 @@ def create_app(
             type: Optional case-insensitive exact filter on
                 ``metadata.type``.
             project: Optional case-insensitive exact filter on
-                ``metadata.project`` or ``metadata.project_id``.
+                ``metadata.project`` or ``metadata.project_id``, or on the
+                project hash or resolved name.
 
         Returns:
             Paginated dict with ``items``, ``page``, ``page_size``,
@@ -468,6 +512,93 @@ def create_app(
                 type=type,
                 project=project,
                 pinned=pinned,
+                type_missing=type_missing,
+                stale=stale,
+                duplicate=duplicate,
+                recent=recent,
+                sort=sort,
+            ),
+        )
+
+    @app.get(
+        "/admin/worklist/summary",
+        summary="Admin worklist queue counts",
+    )
+    def admin_worklist_summary(request: Request) -> dict[str, int]:
+        """Return the worklist queue counts from one scan of the corpus.
+
+        Keys: ``total``, ``pending``, ``untyped``, ``stale``, ``duplicates``,
+        ``recent_24h``, ``recent_7d``.  Each count matches the ``total_items``
+        of the equivalent ``GET /admin/memories`` query.
+        """
+        memory_instance = get_memory_instance(request)
+        return _execute_service_call(
+            "admin_worklist_summary",
+            lambda: request.app.state.admin_service.worklist_summary(
+                memory_instance
+            ),
+        )
+
+    @app.get(
+        "/admin/projects",
+        summary="Admin list projects with names and memory counts",
+    )
+    def admin_list_projects(request: Request) -> list[dict[str, Any]]:
+        """Return every project hash with its readable name and memory count.
+
+        Sorted by ``count`` descending.  ``source`` is one of ``alias``,
+        ``derived``, ``legacy`` or ``unknown``.
+        """
+        memory_instance = get_memory_instance(request)
+        return _execute_service_call(
+            "admin_list_projects",
+            lambda: request.app.state.admin_service.list_projects(memory_instance),
+        )
+
+    @app.put("/admin/projects/{project_hash}", summary="Admin rename a project")
+    def admin_set_project_alias(
+        project_hash: Annotated[str, Path(pattern=PROJECT_HASH_PATTERN)],
+        payload: AdminProjectAliasRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        """Save a readable name for a project hash.
+
+        Returns:
+            The project entry (``hash``, ``name``, ``source``, ``count``).
+
+        Raises:
+            HTTPException 422: When ``name`` is not 1-80 characters after
+                trimming, or ``project_hash`` is not a 12- or 24-char hex hash.
+        """
+        memory_instance = get_memory_instance(request)
+        return _execute_service_call(
+            "admin_set_project_alias",
+            lambda: request.app.state.admin_service.set_project_alias(
+                memory_instance, project_hash, payload.name
+            ),
+        )
+
+    @app.delete(
+        "/admin/projects/{project_hash}",
+        summary="Admin remove a project's saved name",
+    )
+    def admin_delete_project_alias(
+        project_hash: Annotated[str, Path(pattern=PROJECT_HASH_PATTERN)],
+        request: Request,
+    ) -> dict[str, Any]:
+        """Remove the saved name for a project hash.
+
+        Returns:
+            The project entry after removal, resolved from the remaining sources.
+
+        Raises:
+            HTTPException 404: When no alias is saved for the hash.
+        """
+        memory_instance = get_memory_instance(request)
+        return _execute_service_call(
+            "admin_delete_project_alias",
+            lambda: request.app.state.admin_service.delete_project_alias(
+                memory_instance, project_hash
             ),
         )
 
@@ -671,6 +802,30 @@ def create_app(
             "admin_set_memory_pin",
             lambda: request.app.state.admin_service.set_memory_pin(
                 memory_instance, memory_id, payload.decision
+            ),
+        )
+
+    @app.post(
+        "/admin/memories/{memory_id}/keep",
+        summary="Admin mark a memory as kept (no decay)",
+    )
+    def admin_keep_memory(memory_id: str, request: Request) -> dict[str, Any]:
+        """Mark a memory so it does not decay.
+
+        Sets ``metadata.decay_half_life_days`` to 3650 and leaves the text and
+        ``pinned`` untouched.  No admin token is required.
+
+        Returns:
+            A dict shaped like :class:`AdminMemoryDetailResponse`.
+
+        Raises:
+            HTTPException 404: When the memory does not exist.
+        """
+        memory_instance = get_memory_instance(request)
+        return _execute_service_call(
+            "admin_keep_memory",
+            lambda: request.app.state.admin_service.keep_memory(
+                memory_instance, memory_id
             ),
         )
 

@@ -68,6 +68,10 @@ Start with `./start.sh`; rebuild one service with `docker compose up -d --build 
   (sha256 of the id, first 24 hex chars); legacy 12-char hashes (sha256 of the working-directory path, no longer written)
   come from a static `names` VALUES list inside the dashboard SQL, built by hashing local directories. 8 legacy hashes
   stay `unknown <hash>`. New legacy hashes will not appear, so the list does not need updates.
+  The CMS resolves project names server-side (`server/services/project_names.py`): alias in the `mem0_project_aliases`
+  table (set via `PUT /admin/projects/{hash}`), then a name derived from a `project_id` seen in the corpus, then the legacy list
+  in `server/services/legacy_project_names.json` (a copy of the dashboard list; `tests/test_project_names.py` checks they agree), then `unknown <hash>`.
+  The dashboard list is still static and does not read the alias table; it could join `mem0_project_aliases` later.
 - Full details and troubleshooting: `monitoring/README.md`.
 
 ## Project overview bootstrap (pi client)
