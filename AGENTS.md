@@ -18,7 +18,11 @@ Start with `./start.sh`; rebuild one service with `docker compose up -d --build 
 
 ## Checks
 
-- Server: `cd server && pytest tests/ -v` (offline, fakes).
+- Server: bounded offline Codex checks: `cd server && pytest tests/test_codex_auth.py tests/test_codex_llm.py -v`
+  (mocked HTTP, synthetic credentials). The full `pytest tests/ -v` requires an
+  authorized test stack: `test_mem0_compatibility.py` probes live services during
+  collection and `TestEndToEndPersistenceProbe` can write memories. `-k` deselection
+  does not prevent those collection-time probes.
 - CMS: `cd cms && bun run lint && bun run test && bun run build`.
 - Dashboards: validate every SQL/LogQL against the live stack before finishing.
 

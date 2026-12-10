@@ -333,9 +333,9 @@
     },
     {
       "id": 7,
-      "type": "timeseries",
+      "type": "xychart",
       "title": "Decay curves by half-life (recency vs age)",
-      "description": "X axis is age in days (shown as 1970 dates, day 0 = Jan 1). Reference curves only.\n\n**Read:** the three decay curves. X = age in days (day 0 = 1 Jan 1970), Y = recency 0..1.\n\n**Look for:** where a curve crosses 0.5 (= its half-life).\n\n**Example:** at day 12 a 4-day memory is at 0.125 while a 30-day one is still at 0.76.",
+      "description": "Reference curves only, independent of the dashboard time range; not the stored corpus or retrieval results.\n\n**Read:** X = numeric age in days (0–90); Y = recency (0–1), coloured by half-life.\n\n**Look for:** where each curve crosses 0.5 (= its half-life).\n\n**Example:** at day 12 a 4-day memory is at 0.125 while a 30-day one is still at 0.76.",
       "gridPos": {
         "x": 12,
         "y": 12,
@@ -353,10 +353,10 @@
             "type": "grafana-postgresql-datasource",
             "uid": "mem0-pg"
           },
-          "format": "time_series",
+          "format": "table",
           "rawQuery": true,
           "editorMode": "code",
-          "rawSql": "WITH names AS (\n  SELECT DISTINCT substr(encode(sha256(convert_to(payload->>'project_id','UTF8')),'hex'),1,24) AS h,\n    replace(payload->>'project_id','git:github.com/','') AS n\n  FROM public.mem0_memories WHERE payload->>'project_id' IS NOT NULL\n  UNION ALL SELECT * FROM (VALUES\n    ('275394e48903', 'herdr:sr-diff (ws)'),\n    ('434891ed1789', 'herdr:sr-report (ws)'),\n    ('eb0814a5d17f', 'herdr:sr-tools (ws)'),\n    ('88bcb4fe2bd8', 'herdr:bump2 (ws)'),\n    ('755fe80ece18', 'herdr:gomk (ws)'),\n    ('97acf0a98fa4', 'herdr:guardport (ws)'),\n    ('2d94084b266e', 'herdr:integration (ws)'),\n    ('bcd3429f8a16', 'herdr:modci (ws)'),\n    ('448895a6d5ac', 'herdr:shimscopy (ws)'),\n    ('9e2b1868701e', 'herdr:integration (ws)'),\n    ('05278a599f07', 'herdr:w-code (ws)'),\n    ('fc700ecb4882', 'pi-agent (cwd)'),\n    ('923bcd4cf93d', 'allas (cwd)'),\n    ('555a4ffaff2f', 'cash-k8s-config (cwd)'),\n    ('0040bb1858da', 'coi (cwd)'),\n    ('9aa971732b6a', 'developer-center (cwd)'),\n    ('dae292795937', 'discovery-mapper (cwd)'),\n    ('00d792601d6e', 'gluepay-auditchain (cwd)'),\n    ('4eb5d5cbb791', 'gluepay-core (cwd)'),\n    ('4f10dad44950', 'gluepay-core-ws-alloc (cwd)'),\n    ('7015f7d7a158', 'gluepay-events (cwd)'),\n    ('2b2293786574', 'gluepay-genskel (cwd)'),\n    ('939e8dc51427', 'gluepay-genskel-profiles (cwd)'),\n    ('608c92187fc2', 'gluepay-go (cwd)'),\n    ('1d9d5cd0fc7a', 'gluepay-kafka-proxy (cwd)'),\n    ('55beee9bb38d', 'hippocampus (cwd)'),\n    ('8d03a0034d28', 'pepi-eval-tasks (cwd)'),\n    ('1ce8cbeb3798', 'profiles2 (cwd)'),\n    ('73d9be7cf4f5', 'routing-service (cwd)'),\n    ('494e3eb7fdb0', 'routing-service-wt-auto-promote (cwd)'),\n    ('ea3954e908fd', 'salesforce-integration (cwd)'),\n    ('388bb2f2a2c7', 'schema (cwd)'),\n    ('e20637131d7f', 'sharing-pretty (cwd)'),\n    ('1ff29d668d37', 'workflows (cwd)'),\n    ('7cae04f2fb69', 'gkp-refresh (cwd)'),\n    ('bc16ed50d94a', 'pepi-eval-tasks (wt 5644)'),\n    ('879ae2bba2d0', 'pepi-eval-tasks (wt 58eb)'),\n    ('eee786b5a820', 'pepi-eval-tasks (wt 6106)'),\n    ('a24c01066757', 'pepi-eval-tasks (wt 91d8)'),\n    ('bb2301fda31d', 'pepi-eval-tasks (wt 9687)'),\n    ('f914736e8c14', 'pepi-eval-tasks (wt a4b6)'),\n    ('acca3a0273c1', 'pepi-eval-tasks (wt e380)'),\n    ('93cccb529197', 'avanza (cwd)')\n  ) AS legacy(h, n)\n), m AS (\n  SELECT id,\n    COALESCE(payload->>'type','(untyped)') AS mtype,\n    (payload->>'created_at')::timestamptz AS created_at,\n    CASE WHEN payload->>'decay_half_life_days' ~ '^[0-9]+(\\.[0-9]+)?$' AND (payload->>'decay_half_life_days')::float > 0\n         THEN (payload->>'decay_half_life_days')::float\n         ELSE CASE payload->>'type' WHEN 'decision' THEN 30 WHEN 'stable-fact' THEN 30 WHEN 'procedure' THEN 7 WHEN 'problem-fix' THEN 4 ELSE 30 END END AS hl,\n    (payload->>'ttl_expires_at')::timestamptz AS ttl,\n    split_part(payload->>'user_id', ':project:', 1) AS usr,\n    COALESCE(substring(payload->>'user_id' from ':project:(.*)$'), '(none)') AS prj\n  FROM public.mem0_memories WHERE payload->>'created_at' IS NOT NULL\n    AND split_part(payload->>'user_id', ':project:', 1) IN ($user)\n    AND COALESCE(substring(payload->>'user_id' from ':project:(.*)$'), '(none)') IN ($project)\n), r AS (\n  SELECT *, COALESCE((SELECT n FROM names WHERE h = prj LIMIT 1), 'unknown ' || prj) AS pname, EXTRACT(EPOCH FROM (now()-created_at))/86400 AS age,\n    0.5 ^ (GREATEST(0, EXTRACT(EPOCH FROM (now()-created_at))/86400) / hl) * CASE WHEN ttl IS NOT NULL AND now()>ttl THEN 0.25 ELSE 1 END AS recency\n  FROM m\n)\nSELECT to_timestamp(d*86400) AS time, 0.5^(d/4.0) AS \"4d (problem-fix)\", 0.5^(d/7.0) AS \"7d (procedure)\", 0.5^(d/30.0) AS \"30d (untyped/decision/stable-fact)\"\nFROM generate_series(0,90) d ORDER BY 1"
+          "rawSql": "WITH names AS (\n  SELECT DISTINCT substr(encode(sha256(convert_to(payload->>'project_id','UTF8')),'hex'),1,24) AS h,\n    replace(payload->>'project_id','git:github.com/','') AS n\n  FROM public.mem0_memories WHERE payload->>'project_id' IS NOT NULL\n  UNION ALL SELECT * FROM (VALUES\n    ('275394e48903', 'herdr:sr-diff (ws)'),\n    ('434891ed1789', 'herdr:sr-report (ws)'),\n    ('eb0814a5d17f', 'herdr:sr-tools (ws)'),\n    ('88bcb4fe2bd8', 'herdr:bump2 (ws)'),\n    ('755fe80ece18', 'herdr:gomk (ws)'),\n    ('97acf0a98fa4', 'herdr:guardport (ws)'),\n    ('2d94084b266e', 'herdr:integration (ws)'),\n    ('bcd3429f8a16', 'herdr:modci (ws)'),\n    ('448895a6d5ac', 'herdr:shimscopy (ws)'),\n    ('9e2b1868701e', 'herdr:integration (ws)'),\n    ('05278a599f07', 'herdr:w-code (ws)'),\n    ('fc700ecb4882', 'pi-agent (cwd)'),\n    ('923bcd4cf93d', 'allas (cwd)'),\n    ('555a4ffaff2f', 'cash-k8s-config (cwd)'),\n    ('0040bb1858da', 'coi (cwd)'),\n    ('9aa971732b6a', 'developer-center (cwd)'),\n    ('dae292795937', 'discovery-mapper (cwd)'),\n    ('00d792601d6e', 'gluepay-auditchain (cwd)'),\n    ('4eb5d5cbb791', 'gluepay-core (cwd)'),\n    ('4f10dad44950', 'gluepay-core-ws-alloc (cwd)'),\n    ('7015f7d7a158', 'gluepay-events (cwd)'),\n    ('2b2293786574', 'gluepay-genskel (cwd)'),\n    ('939e8dc51427', 'gluepay-genskel-profiles (cwd)'),\n    ('608c92187fc2', 'gluepay-go (cwd)'),\n    ('1d9d5cd0fc7a', 'gluepay-kafka-proxy (cwd)'),\n    ('55beee9bb38d', 'hippocampus (cwd)'),\n    ('8d03a0034d28', 'pepi-eval-tasks (cwd)'),\n    ('1ce8cbeb3798', 'profiles2 (cwd)'),\n    ('73d9be7cf4f5', 'routing-service (cwd)'),\n    ('494e3eb7fdb0', 'routing-service-wt-auto-promote (cwd)'),\n    ('ea3954e908fd', 'salesforce-integration (cwd)'),\n    ('388bb2f2a2c7', 'schema (cwd)'),\n    ('e20637131d7f', 'sharing-pretty (cwd)'),\n    ('1ff29d668d37', 'workflows (cwd)'),\n    ('7cae04f2fb69', 'gkp-refresh (cwd)'),\n    ('bc16ed50d94a', 'pepi-eval-tasks (wt 5644)'),\n    ('879ae2bba2d0', 'pepi-eval-tasks (wt 58eb)'),\n    ('eee786b5a820', 'pepi-eval-tasks (wt 6106)'),\n    ('a24c01066757', 'pepi-eval-tasks (wt 91d8)'),\n    ('bb2301fda31d', 'pepi-eval-tasks (wt 9687)'),\n    ('f914736e8c14', 'pepi-eval-tasks (wt a4b6)'),\n    ('acca3a0273c1', 'pepi-eval-tasks (wt e380)'),\n    ('93cccb529197', 'avanza (cwd)')\n  ) AS legacy(h, n)\n), m AS (\n  SELECT id,\n    COALESCE(payload->>'type','(untyped)') AS mtype,\n    (payload->>'created_at')::timestamptz AS created_at,\n    CASE WHEN payload->>'decay_half_life_days' ~ '^[0-9]+(\\.[0-9]+)?$' AND (payload->>'decay_half_life_days')::float > 0\n         THEN (payload->>'decay_half_life_days')::float\n         ELSE CASE payload->>'type' WHEN 'decision' THEN 30 WHEN 'stable-fact' THEN 30 WHEN 'procedure' THEN 7 WHEN 'problem-fix' THEN 4 ELSE 30 END END AS hl,\n    (payload->>'ttl_expires_at')::timestamptz AS ttl,\n    split_part(payload->>'user_id', ':project:', 1) AS usr,\n    COALESCE(substring(payload->>'user_id' from ':project:(.*)$'), '(none)') AS prj\n  FROM public.mem0_memories WHERE payload->>'created_at' IS NOT NULL\n    AND split_part(payload->>'user_id', ':project:', 1) IN ($user)\n    AND COALESCE(substring(payload->>'user_id' from ':project:(.*)$'), '(none)') IN ($project)\n), r AS (\n  SELECT *, COALESCE((SELECT n FROM names WHERE h = prj LIMIT 1), 'unknown ' || prj) AS pname, EXTRACT(EPOCH FROM (now()-created_at))/86400 AS age,\n    0.5 ^ (GREATEST(0, EXTRACT(EPOCH FROM (now()-created_at))/86400) / hl) * CASE WHEN ttl IS NOT NULL AND now()>ttl THEN 0.25 ELSE 1 END AS recency\n  FROM m\n)\nSELECT d AS age_days, 0.5^(d/4.0) AS \"4d (problem-fix)\", 0.5^(d/7.0) AS \"7d (procedure)\", 0.5^(d/30.0) AS \"30d (untyped/decision/stable-fact)\"\nFROM generate_series(0,90) d ORDER BY 1"
         }
       ],
       "options": {
@@ -364,11 +364,41 @@
           "showLegend": true,
           "displayMode": "list",
           "placement": "bottom"
+        },
+        "seriesMapping": "auto",
+        "dims": {
+          "frame": 0,
+          "x": "age_days"
         }
       },
       "fieldConfig": {
-        "defaults": {},
-        "overrides": []
+        "defaults": {
+          "min": 0,
+          "max": 1,
+          "custom": {
+            "show": "lines",
+            "lineWidth": 2,
+            "axisLabel": "Recency"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "age_days"
+            },
+            "properties": [
+              {
+                "id": "max",
+                "value": 90
+              },
+              {
+                "id": "custom.axisLabel",
+                "value": "Age (days)"
+              }
+            ]
+          }
+        ]
       }
     },
     {

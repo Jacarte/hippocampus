@@ -34,7 +34,9 @@ hippocampus/
 git clone <repository-url>
 cd hippocampus
 cp .env.example .env
-# Edit .env: set OPENAI_API_KEY and any overrides you need
+# Edit .env: choose LLM and embedder settings (see Configuration below).
+# Direct OpenAI needs OPENAI_API_KEY; Codex LLM uses browser OAuth instead.
+mkdir -p data/postgres data/mem0 data/loki
 ./start.sh
 ```
 
@@ -44,11 +46,43 @@ The server will be available at:
 - `http://localhost:8000/docs` — OpenAPI UI
 - `http://localhost:8000/health` — Health check
 
-Stop and remove volumes:
+Before starting:
+
+- Compose requires the host directories `DATA_PATH/postgres`, `DATA_PATH/mem0`
+  and `DATA_PATH/loki`. The command above uses the default `DATA_PATH=./data`;
+  create them at your chosen path if overriding it (`start.sh` only creates `./data`).
+- Ollama is already built in as Compose's default **embedder**. Run the Ollama
+  background app or Homebrew service on the host and download the default model
+  with `ollama pull mxbai-embed-large`. The container uses
+  `MEM0_OLLAMA_HOST=http://host.docker.internal:11434`; keep access restricted to
+  the trusted local host/container network, not an unauthenticated public listener.
+- If ports are occupied, set `CMS_PORT=8081` and/or `GRAFANA_PORT=3001` in your
+  deployment configuration (defaults: 8080 and 3000). Docker assigns the bridge
+  subnet automatically; no fixed `172.20.0.0/16` network is required.
+- For Codex, follow [browser OAuth setup](#personal-use-codex-oauth-opt-in) before
+  starting the API with the explicit provider and model.
+
+Stop while preserving volumes:
 
 ```bash
-./stop.sh
+docker compose down
 ```
+
+**Destructive alternative:** `./stop.sh` runs `docker-compose down -v`, removing
+named Docker volumes. It does not delete the bind-mounted host data directories.
+Do not use it to reset Codex authentication.
+
+## Changelog
+
+- Added opt-in Codex models for LLM inference through direct browser OAuth,
+  independent of Pi or Codex CLI, with durable credentials and automatic refresh.
+  Existing OpenAI/LiteLLM providers and Ollama embeddings are unchanged.
+- Added compatibility for Codex responses without `Content-Type`, still requiring
+  strictly validated SSE and extraction output; no paid API or provider fallback.
+- Fixed deployment compatibility with automatic Docker subnet allocation and
+  configurable CMS/Grafana ports; documented host data directories and Ollama setup.
+- Fixed the Grafana Prometheus datasource UID to match dashboards and documented
+  read-only Postgres initialization recovery on fresh databases.
 
 ---
 
@@ -133,8 +167,13 @@ MEM0_LLM_MODEL=gpt-5
 MEM0_EMBEDDER_PROVIDER=openai
 ```
 
-Hippocampus supports two LLM setups: direct OpenAI and a LiteLLM
-Proxy/Gateway, which exposes an OpenAI-compatible API. For direct OpenAI, set
+**LLM inference** extracts facts from messages; the separate **embedder** creates
+vectors for storage and semantic search. Changing the LLM does not change the
+embedder. Compose already includes Ollama embedding support; it is not new to Codex.
+
+LLM options include direct OpenAI, a LiteLLM Proxy/Gateway (OpenAI-compatible
+API), and an opt-in personal-use [Codex OAuth adapter](#personal-use-codex-oauth-opt-in).
+For direct OpenAI, set
 `MEM0_LLM_PROVIDER=openai` and `OPENAI_API_KEY`, configure the model with
 `MEM0_LLM_MODEL` and related model settings, and optionally set
 `OPENAI_BASE_URL` to override the API base URL.
@@ -154,6 +193,96 @@ For the LiteLLM setup, Docker Compose passes `LITELLM_API_BASE`; point it at
 the configured proxy. If that proxy requires authentication, the supplied
 `OPENAI_API_KEY` must be a key accepted by the proxy. LiteLLM deployments do
 not share a universal key requirement or endpoint.
+
+### Personal-use Codex OAuth (opt-in)
+
+`MEM0_LLM_PROVIDER=openai-codex` uses your ChatGPT/Codex subscription directly,
+not an OpenAI API key, Pi, or the Codex CLI. **This is an undocumented ChatGPT
+backend integration, not the supported public OpenAI API.** Compatibility,
+subscription eligibility, available models and usage limits can change. Use only
+with an account you control and subject to its terms. There is **no paid API or
+alternate-provider fallback**; auth, model access and backend errors fail visibly.
+Existing provider defaults and Ollama embeddings are unchanged.
+
+From the repository root, after reviewing/building the new image:
+
+```bash
+docker compose build mem0-server
+# First login works even when the API cannot start. No Postgres startup needed.
+docker compose run --rm --no-deps mem0-server python -m services.codex_auth login
+```
+
+1. Keep that interactive terminal open. Open its authorization URL in your browser.
+2. Authorize the intended ChatGPT account. The browser redirects to
+   `http://localhost:1455/auth/callback?...`. **A localhost connection error is
+   expected:** this manual-return flow does not run a callback listener or expose a port.
+3. Copy the **entire redirect URL** from the address bar and paste into the hidden
+   terminal prompt within ten minutes. Raw codes/query strings are not accepted.
+   State, redirect origin/path and the PKCE verifier must match this login attempt.
+   Do not share either URL, paste them in chat, or record the terminal session.
+4. Wait for `Codex credentials saved`. To opt in on the next service start/recreate:
+
+```bash
+MEM0_LLM_PROVIDER=openai-codex MEM0_LLM_MODEL=gpt-5.6-luna \
+  docker compose up -d --no-deps mem0-server
+```
+
+Set **both** provider and model on every Compose invocation that recreates this
+service (or persist these two non-secret settings in your own deployment config).
+Compose's existing default model is for LiteLLM, not Codex. The Python-only Codex
+model fallback is `gpt-5.6-luna`. The installed Pi AI model catalog was a
+reference, not proof of model access for your account. Set `MEM0_LLM_MODEL` to a
+Codex model available to your account; unavailable models fail rather than
+falling back to another model. Pi's OAuth/Responses implementation was also a
+read-only reference, not a runtime dependency.
+
+If the API container is already running, re-login can instead use:
+
+```bash
+docker compose exec -it mem0-server python -m services.codex_auth login
+```
+
+Both login methods and all API workers share the existing `mem0_history` named
+volume: credentials are in `/var/lib/mem0/codex/credentials.json`. No Dockerfile
+or Compose change is needed: services are already copied into the image and
+`/var/lib/mem0` is already durable. For direct Python execution,
+`MEM0_CODEX_AUTH_DIR` can choose another private directory; login and API must use
+the same path and OS user. Do not mount that directory into unrelated containers,
+check it into source control, or print/read it for debugging. Files are mode 0600
+in a 0700 directory, written atomically; a process lock serializes refresh and
+login rotation across workers. Tokens are not encrypted at rest: host/root and
+volume backups must be trusted. Never delete the volume to reset auth: it also
+contains memory history.
+
+Access tokens refresh automatically near expiry. Exchange/refresh calls are
+bounded and not retried; failed refresh preserves the previous file and requires
+re-login. Revoked credentials, HTTP 401/403 or unavailable models do not trigger a
+paid fallback. Run the same login command after revocation/refresh failure. Revoke
+access using the account's security/connected-app controls; if necessary, stop the
+API and remove only the Codex credentials file before re-login. A new login is
+picked up by workers on their next call (an already in-flight call may finish).
+
+This adapter supports Mem0's text and JSON-object extraction, preserves message
+roles (system instructions become Responses developer messages), and rejects tools,
+refusals, malformed JSON, incomplete streams and backend errors. It never executes
+agent tools. A missing `Content-Type` is accepted only through the same strict,
+bounded SSE validation, not as arbitrary JSON or plain text. Sampling/max-token
+settings inherited from Mem0 are not sent to this
+private backend; response size and elapsed time are bounded. Optional
+`MEM0_LLM_EXTRA_CONFIG='{"reasoning_effort":"low"}'` uses the pinned SDK's base
+config; do not put tokens, API keys or endpoint overrides there. `OPENAI_BASE_URL`
+is ignored for this provider. OAuth does not configure embeddings: an OpenAI
+embedder would still require its own API key; existing Ollama settings stay as-is.
+
+The `mem0ai==2.0.7` SDK has a static provider validator. Repo-local
+`CodexLlmConfig`/`CodexMemoryConfig` extend only that validator for `openai-codex`,
+then pass the validated config to the real `Memory` constructor and registered
+`CodexLLM` factory. Other providers still use `Memory.from_config` unchanged.
+No SDK patch or dependency upgrade is used.
+
+A single live `infer=true` smoke test saved and retrieved one fact with a Codex
+HTTP 200 response; this is not comprehensive model/account compatibility coverage.
+An `infer=false` write stores raw text and does not verify Codex inference.
 
 ### Admin CMS contract (v1)
 
@@ -244,17 +373,22 @@ uvicorn server.server:app --host 0.0.0.0 --port 8000 --workers 1 --app-dir .
 
 ### Testing
 
+For bounded offline Codex OAuth/protocol checks (synthetic credentials, mocked
+HTTP and temporary storage):
+
 ```bash
-cd server && pytest tests/ -v
+cd server && pytest tests/test_codex_auth.py tests/test_codex_llm.py -v
 ```
 
-The offline suite uses `fastapi.testclient.TestClient`, fake providers, and the
-installed SDK with stubbed storage/LLM clients. The optional persistence probes
-in `test_mem0_compatibility.py` skip when a live backend is unavailable.
+**The full `pytest tests/ -v` suite is not offline.**
+`tests/test_mem0_compatibility.py` probes the server and Postgres during collection;
+its `TestEndToEndPersistenceProbe` can write a memory when a server is reachable.
+Deselecting that class with `-k` does not prevent collection-time network probes.
+Use the full suite only against an explicitly authorized test stack.
 
 ### Canonical mem0ai version
 
-`mem0ai==2.0.7` is the compatibility baseline. Keep it pinned unless a dedicated compatibility task changes it. If the pin changes, update `server/requirements.txt`, run the smoke paths and `pytest tests/ -v`, then update this README.
+`mem0ai==2.0.7` is the compatibility baseline. Keep it pinned unless a dedicated compatibility task changes it. If the pin changes, update `server/requirements.txt`, run the smoke paths and the full suite against an authorized test stack (see [Testing](#testing)), then update this README.
 
 The mem0 2.0 series introduced breaking changes to the `PGVector` constructor (new required positional parameters `embedding_model_dims`, `diskann`, `hnsw`) and to `get_all`/`search` (entity IDs must now be passed inside a `filters` dict rather than as top-level kwargs). The server's `runtime.py`, `retrieval_service.py`, and `admin_service.py` handle these adaptations for the pinned 2.0.7 release.
 
