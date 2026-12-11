@@ -74,6 +74,14 @@ Do not use it to reset Codex authentication.
 
 ## Changelog
 
+- Added a Session filter, session tag and entity chips to the CMS (Library and
+  memory detail), plus an "Entity coverage" line. New read-only routes:
+  `GET /admin/memories/{id}/entities`, `GET /admin/entities/coverage`, and a
+  `run_id` filter on `GET /admin/memories`.
+- Added a Possible contradictions queue (`GET /admin/contradictions`, CMS
+  `/contradictions`): similar memories with different text, flagged when
+  similarly worded and a number or negation differs. No LLM; "Review in Rework"
+  starts a Rework run on the pair. It misses antonyms such as Redis vs Valkey.
 - Added spaCy and the `en_core_web_sm` model to the server image, so Mem0 entity
   linking works (entity rows and search boost). Memories written before this have
   no entity rows; there is no backfill yet. The image grows by about 180 MB.
