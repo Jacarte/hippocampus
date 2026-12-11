@@ -10,6 +10,7 @@ import { adminApi } from '../lib/api/admin.ts'
 import { describeAdminError } from '../lib/admin-action.ts'
 import { useAdminToken } from '../lib/admin-token.ts'
 import type { AdminMemoryListResponse, AdminMemorySummary, PinDecision, ReworkRunRequest } from '../lib/api/types.ts'
+import { REFRESH_TOOLTIP } from '../lib/decay.ts'
 import { memoryTypeOf, metadataWithType } from '../lib/memory-metadata.ts'
 import {
   bulkPinCopy,
@@ -197,6 +198,15 @@ export function WorklistQueue({ queue, project, createdFrom = '', createdTo = ''
 
   const handleRowKeep = (memory: AdminMemorySummary) => {
     void runRowAction(memory.memory_id, () => adminApi.keepMemory(memory.memory_id))
+  }
+
+  const handleRowRefresh = (memory: AdminMemorySummary) => {
+    void runRowAction(
+      memory.memory_id,
+      () => adminApi.refreshMemory(memory.memory_id),
+      messageFor,
+      `Refreshed memory ${shortMemoryId(memory.memory_id)}.`,
+    )
   }
 
   /** Starts a rework run over the selection or the project filter, then opens its progress on the Rework page. */
@@ -450,6 +460,15 @@ export function WorklistQueue({ queue, project, createdFrom = '', createdTo = ''
                     <Link className="button-text" to={`/library/${memory.memory_id}`}>
                       Edit
                     </Link>
+                    <button
+                      type="button"
+                      className="button-ghost is-compact"
+                      disabled={busy}
+                      title={REFRESH_TOOLTIP}
+                      onClick={() => handleRowRefresh(memory)}
+                    >
+                      Refresh
+                    </button>
                     <button type="button" className="button-ghost is-compact" disabled={busy} onClick={() => handleRowKeep(memory)}>
                       Keep
                     </button>

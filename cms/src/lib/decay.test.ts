@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 
-import { computeDecayDisplay, deriveHalfLifeDays, describeDecay, parseTimestampMs } from './decay.ts'
+import { computeDecayDisplay, decayAnchorMs, deriveHalfLifeDays, describeDecay, parseTimestampMs } from './decay.ts'
 import type { FreshnessSummary } from './api/types.ts'
 
 // Parity with server/services/retrieval_service.py (`_recency_score`, `_half_life_with_source`):
@@ -166,5 +166,36 @@ describe('describeDecay', () => {
 
     const unknown = computeDecayDisplay(freshnessCreatedDaysAgo(0, { created_at: null }), undefined, NOW)
     expect(describeDecay(unknown)).toBe('age unknown · half-life 30 d (fallback) · recency 0.50')
+  })
+})
+
+// Parity with `_decay_anchor` in server/services/retrieval_service.py: age counts from the later of
+// created_at and refreshed_at, and a refresh more than 300 s ahead of the clock is ignored.
+describe('refreshed_at decay anchor', () => {
+  it('counts from the later refreshed_at, keeping created_at for the displayed age', () => {
+    const freshness = freshnessCreatedDaysAgo(700, { refreshed_at: new Date(NOW - DAY_MS).toISOString(), refresh_count: 2 })
+    const decay = computeDecayDisplay(freshness, 'procedure', NOW)
+    expect(decay.recency).toBeCloseTo(0.5 ** (1 / 7), 6)
+    expect(decay.ageDays).toBeCloseTo(700, 6)
+    expect(decay.refreshedAgeDays).toBeCloseTo(1, 6)
+    expect(decay.refreshCount).toBe(2)
+    expect(describeDecay(decay)).toContain('refreshed 1.0 d ago (2×)')
+  })
+
+  it('ignores a refreshed_at older than created_at', () => {
+    const freshness = freshnessCreatedDaysAgo(7, { refreshed_at: new Date(NOW - 30 * DAY_MS).toISOString() })
+    expect(computeDecayDisplay(freshness, 'procedure', NOW).recency).toBeCloseTo(0.5, 6)
+  })
+
+  it('ignores a refreshed_at more than the clock-skew allowance in the future', () => {
+    expect(decayAnchorMs(NOW - 7 * DAY_MS, NOW + 3600_000, NOW)).toBe(NOW - 7 * DAY_MS)
+    expect(decayAnchorMs(NOW - 7 * DAY_MS, NOW + 60_000, NOW)).toBe(NOW + 60_000)
+  })
+
+  it('has no refresh text and a zero count when the memory was never refreshed', () => {
+    const decay = computeDecayDisplay(freshnessCreatedDaysAgo(3), 'decision', NOW)
+    expect(decay.refreshedAgeDays).toBeUndefined()
+    expect(decay.refreshCount).toBe(0)
+    expect(describeDecay(decay)).not.toContain('refreshed')
   })
 })

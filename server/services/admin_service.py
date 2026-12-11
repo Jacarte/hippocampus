@@ -92,6 +92,10 @@ _DECAY_HALF_LIFE_METADATA_KEY: str = "decay_half_life_days"
 #: Half-life written by ``POST /admin/memories/{id}/keep``: effectively no decay.
 _KEEP_HALF_LIFE_DAYS: float = 3650.0
 
+#: Metadata keys written by ``POST /admin/memories/{id}/refresh``.
+_REFRESHED_AT_METADATA_KEY: str = "refreshed_at"
+_REFRESH_COUNT_METADATA_KEY: str = "refresh_count"
+
 #: Recency below this value is "stale" in the worklist (same cut-off the CMS shows).
 STALE_RECENCY_THRESHOLD: float = 0.05
 
@@ -1455,6 +1459,52 @@ class AdminService:
         self._project_directory_cache.invalidate()
         return self.get_memory(memory_instance, memory_id)
 
+    def refresh_memory(self, memory_instance: Any, memory_id: str) -> dict[str, Any]:
+        """Make a memory rank as new again without changing its created date.
+
+        Writes ``metadata.refreshed_at`` (now, UTC ISO) and increments
+        ``metadata.refresh_count`` through the same update path as
+        :meth:`keep_memory`, so only those keys change: ``created_at``, text,
+        ``type``, ``pinned``, ``decay_half_life_days`` and ``ttl_expires_at``
+        are untouched.  Recency counts from the later of ``created_at`` and
+        ``refreshed_at`` (see ``HeuristicReranker``).
+
+        Args:
+            memory_instance: The mem0 memory instance to write to.
+            memory_id: Identifier of the memory to refresh.
+
+        Returns:
+            A dict shaped like :class:`AdminMemoryDetailResponse`.
+
+        Raises:
+            AdminMemoryNotFoundError: When the memory does not exist.
+        """
+        existing = memory_instance.get(memory_id)
+        if existing is None:
+            raise AdminMemoryNotFoundError(f"memory {memory_id!r} not found")
+        previous_count = (self._safe_metadata(existing) or {}).get(
+            _REFRESH_COUNT_METADATA_KEY
+        )
+        if isinstance(previous_count, bool) or not isinstance(previous_count, int):
+            previous_count = 0
+        trace_backend_operation(
+            "admin.refresh_memory",
+            memory_id=memory_id,
+            impersonator=ADMIN_IMPERSONATOR,
+        )
+        memory_instance.update(
+            memory_id=memory_id,
+            data=self._extract_content(existing),
+            metadata=self._stamp_write_metadata(
+                {
+                    _REFRESHED_AT_METADATA_KEY: _utc_iso(_now_timestamp()),
+                    _REFRESH_COUNT_METADATA_KEY: max(previous_count, 0) + 1,
+                }
+            ),
+        )
+        self._project_directory_cache.invalidate()
+        return self.get_memory(memory_instance, memory_id)
+
     def get_memory(self, memory_instance: Any, memory_id: str) -> dict[str, Any]:
         """Scaffold: return a detail payload for *memory_id*.
 
@@ -2199,6 +2249,8 @@ class AdminService:
             last_visited_at=aggregate.last_visited_at,
             never_visited=aggregate.never_visited,
             created_at=_record_created_at(metadata, record),
+            refreshed_at=_extract_refreshed_at(metadata),
+            refresh_count=_extract_refresh_count(metadata),
             decay_half_life_days=_extract_decay_half_life_days(metadata),
             ttl_expires_at=_extract_ttl_expires_at(metadata),
             recency_score=_recency_for(
@@ -2575,6 +2627,22 @@ def _content_hash(content: str) -> str | None:
 def _now_timestamp() -> float:
     """Return the current time as epoch seconds (UTC)."""
     return datetime.now(timezone.utc).timestamp()
+
+
+def _extract_refreshed_at(metadata: dict[str, Any] | None) -> str | None:
+    """Return ``metadata.refreshed_at`` when it parses as an ISO timestamp, else ``None``."""
+    value = (metadata or {}).get(_REFRESHED_AT_METADATA_KEY)
+    if HeuristicReranker._parse_timestamp(value) is None:
+        return None
+    return value
+
+
+def _extract_refresh_count(metadata: dict[str, Any] | None) -> int:
+    """Return ``metadata.refresh_count`` as a non-negative int; ``0`` when absent or malformed."""
+    value = (metadata or {}).get(_REFRESH_COUNT_METADATA_KEY)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return 0
+    return value
 
 
 def _extract_decay_half_life_days(

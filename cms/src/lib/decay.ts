@@ -16,6 +16,10 @@ const HALF_LIFE_BY_TYPE: ReadonlyMap<string, number> = new Map([
   ['problem-fix', 4],
 ])
 
+/** Hover text for Refresh: it changes the decay age only, unlike Keep, which stops decay. */
+export const REFRESH_TOOLTIP =
+  'Makes this memory rank as new again; keeps the original created date. Use Keep to stop decay entirely.'
+
 /** Half-life for memories with no explicit value and no known type; mirrors the server fallback. */
 const FALLBACK_HALF_LIFE_DAYS = 30
 
@@ -36,22 +40,40 @@ export function parseTimestampMs(value: string | null | undefined): number | und
   return Number.isFinite(ms) ? ms : undefined
 }
 
+/** A refresh timestamp this far ahead of the clock still counts, as on the server. */
+const REFRESH_CLOCK_SKEW_MS = 300_000
+
 /**
- * Compute the recency score for a memory.
+ * Epoch ms that decay age counts from: the later of `created_at` and `refreshed_at`. A refresh
+ * more than the clock-skew allowance ahead of `nowMs` is ignored, as on the server.
+ */
+export function decayAnchorMs(
+  createdAtMs: number | undefined,
+  refreshedAtMs: number | undefined,
+  nowMs: number,
+): number | undefined {
+  const refresh = refreshedAtMs !== undefined && refreshedAtMs <= nowMs + REFRESH_CLOCK_SKEW_MS ? refreshedAtMs : undefined
+  const candidates = [createdAtMs, refresh].filter((ms): ms is number => ms !== undefined && Number.isFinite(ms))
+  return candidates.length === 0 ? undefined : Math.max(...candidates)
+}
+
+/**
+ * Compute the recency score for a memory. `anchorMs` is the decay anchor from `decayAnchorMs`
+ * (the later of `created_at` and `refreshed_at`).
  *
- * ageDays = max(0, (nowMs - createdAtMs) / 86400000)
+ * ageDays = max(0, (nowMs - anchorMs) / 86400000)
  * recency = 0.5 ** (ageDays / halfLifeDays)
  * if ttlExpiresAt is in the past → recency *= 0.25
- * no finite createdAtMs → 0.5
+ * no finite anchorMs → 0.5
  */
 export function computeRecencyScore(
   nowMs: number,
-  createdAtMs: number | undefined,
+  anchorMs: number | undefined,
   halfLifeDays: number,
   ttlExpiresAtMs: number | undefined,
 ): number {
-  if (createdAtMs === undefined || !Number.isFinite(createdAtMs)) return NEUTRAL_RECENCY
-  const ageDays = Math.max(0, (nowMs - createdAtMs) / MS_PER_DAY)
+  if (anchorMs === undefined || !Number.isFinite(anchorMs)) return NEUTRAL_RECENCY
+  const ageDays = Math.max(0, (nowMs - anchorMs) / MS_PER_DAY)
   const decay = 0.5 ** (ageDays / halfLifeDays)
   const ttlExpired = ttlExpiresAtMs !== undefined && nowMs > ttlExpiresAtMs
   return ttlExpired ? decay * EXPIRED_TTL_FACTOR : decay
@@ -66,6 +88,9 @@ export type DecayDisplay = {
   recency: number
   neverVisited: boolean
   ttlExpired: boolean
+  /** Days since the last refresh; undefined when the memory was never refreshed. */
+  refreshedAgeDays: number | undefined
+  refreshCount: number
 }
 
 /**
@@ -103,13 +128,22 @@ export function computeDecayDisplay(
 ): DecayDisplay {
   const halfLife = resolveHalfLife(freshness, type)
   const createdAtMs = parseTimestampMs(freshness?.created_at)
+  const refreshedAtMs = parseTimestampMs(freshness?.refreshed_at)
   const ttlExpiresAtMs = parseTimestampMs(freshness?.ttl_expires_at)
   const ageDays = createdAtMs === undefined ? 0 : Math.max(0, (nowMs - createdAtMs) / MS_PER_DAY)
   const serverRecency = freshness?.recency_score
   const recency =
     typeof serverRecency === 'number' && Number.isFinite(serverRecency)
       ? serverRecency
-      : computeRecencyScore(nowMs, createdAtMs, halfLife.days, ttlExpiresAtMs)
+      : computeRecencyScore(
+          nowMs,
+          decayAnchorMs(createdAtMs, refreshedAtMs, nowMs),
+          halfLife.days,
+          ttlExpiresAtMs,
+        )
+  const refreshCount = freshness?.refresh_count
+  const refreshedAgeDays =
+    refreshedAtMs === undefined ? undefined : Math.max(0, (nowMs - refreshedAtMs) / MS_PER_DAY)
 
   return {
     halfLifeDays: halfLife.days,
@@ -119,6 +153,8 @@ export function computeDecayDisplay(
     recency,
     neverVisited: freshness?.never_visited ?? true,
     ttlExpired: ttlExpiresAtMs !== undefined && nowMs > ttlExpiresAtMs,
+    refreshedAgeDays,
+    refreshCount: typeof refreshCount === 'number' && Number.isInteger(refreshCount) && refreshCount > 0 ? refreshCount : 0,
   }
 }
 
@@ -127,6 +163,10 @@ export function describeDecay(decay: DecayDisplay): string {
   const age = decay.hasCreatedAt ? `age ${decay.ageDays.toFixed(1)} d` : 'age unknown'
   const halfLife = `half-life ${decay.halfLifeDays} d (${decay.halfLifeSource})`
   const recency = `recency ${decay.recency.toFixed(2)}`
+  const refreshed =
+    decay.refreshedAgeDays === undefined
+      ? ''
+      : ` · refreshed ${decay.refreshedAgeDays.toFixed(1)} d ago (${decay.refreshCount}×)`
   const ttl = decay.ttlExpired ? ' · TTL passed' : ''
-  return `${age} · ${halfLife} · ${recency}${ttl}`
+  return `${age}${refreshed} · ${halfLife} · ${recency}${ttl}`
 }

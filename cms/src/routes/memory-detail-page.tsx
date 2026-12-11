@@ -13,7 +13,7 @@ import { Panel } from '../components/panel.tsx'
 import { adminApi } from '../lib/api/admin.ts'
 import { useAdminToken } from '../lib/admin-token.ts'
 import { useMemorySaveToast } from '../lib/memory-save-toast.ts'
-import { computeDecayDisplay } from '../lib/decay.ts'
+import { computeDecayDisplay, REFRESH_TOOLTIP } from '../lib/decay.ts'
 import { formatDate, scopeLabel } from '../lib/format.ts'
 import { anchorOf, memoryTypeOf, metadataWithType, withoutPinned } from '../lib/memory-metadata.ts'
 import { describePinError, isAdminTokenRejected, readPinState } from '../lib/pin.ts'
@@ -78,6 +78,8 @@ function MemoryDetailView({ memoryId }: { memoryId: string }) {
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [pinSaving, setPinSaving] = useState(false)
   const [pinError, setPinError] = useState<string | null>(null)
+  const [refreshing, setRefreshing] = useState(false)
+  const [refreshError, setRefreshError] = useState<string | null>(null)
   const [renaming, setRenaming] = useState(false)
   const [renameDraft, setRenameDraft] = useState('')
   const [renameSaving, setRenameSaving] = useState(false)
@@ -209,6 +211,20 @@ function MemoryDetailView({ memoryId }: { memoryId: string }) {
       if (isAdminTokenRejected(err)) adminToken.rejectToken()
     } finally {
       setPinSaving(false)
+    }
+  }
+
+  /** Makes the memory rank as new again; the response replaces the view. Needs no token. */
+  const handleRefresh = async () => {
+    if (!memoryId) return
+    setRefreshing(true)
+    setRefreshError(null)
+    try {
+      setMemory(await adminApi.refreshMemory(memoryId))
+    } catch (err: unknown) {
+      setRefreshError(err instanceof Error ? err.message : 'Failed to refresh memory')
+    } finally {
+      setRefreshing(false)
     }
   }
 
@@ -514,7 +530,13 @@ function MemoryDetailView({ memoryId }: { memoryId: string }) {
               <p className="decay-summary">
                 age {decay.hasCreatedAt ? `${decay.ageDays.toFixed(1)} d` : '—'} · half-life {decay.halfLifeDays.toFixed(1)} d · recency{' '}
                 {decay.recency.toFixed(4)}
+                {decay.refreshedAgeDays !== undefined &&
+                  ` · refreshed ${decay.refreshedAgeDays.toFixed(1)} d ago (${decay.refreshCount}×)`}
               </p>
+              <button type="button" className="button-ghost" disabled={refreshing} title={REFRESH_TOOLTIP} onClick={() => void handleRefresh()}>
+                Refresh
+              </button>
+              {refreshError && <p className="status-text" role="alert">{refreshError}</p>}
             </div>
             <dl className="kv-list">
               <div className="kv-row">

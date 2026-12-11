@@ -1572,6 +1572,83 @@ def test_keep_memory_unknown_id_raises_not_found():
     assert memory.updates == []
 
 
+def test_refresh_memory_sets_refresh_fields_and_changes_nothing_else():
+    service, memory = _corpus_service_and_memory()
+    memory.records["c"]["metadata"]["pinned"] = True
+    before = dict(memory.records["c"]["metadata"])
+    detail = service.refresh_memory(memory, "c")
+
+    metadata = detail["metadata"]
+    assert metadata["refreshed_at"]
+    assert metadata["refresh_count"] == 1
+    assert detail["content"] == "old procedure"
+    assert detail["pinned"] is True
+    assert {key: metadata[key] for key in before} == before
+    assert "decay_half_life_days" not in metadata
+    assert "ttl_expires_at" not in metadata
+    assert memory.updates[-1]["metadata"] == {
+        "refreshed_at": metadata["refreshed_at"],
+        "refresh_count": 1,
+        "impersonated_by": ADMIN_IMPERSONATOR,
+    }
+
+
+def test_refresh_memory_increments_count_on_each_refresh():
+    service, memory = _corpus_service_and_memory()
+    service.refresh_memory(memory, "c")
+    detail = service.refresh_memory(memory, "c")
+    assert detail["metadata"]["refresh_count"] == 2
+    assert detail["freshness"].model_dump()["refresh_count"] == 2
+    assert detail["freshness"].model_dump()["refreshed_at"] == detail["metadata"]["refreshed_at"]
+
+
+def test_refresh_memory_raises_the_recency_of_an_old_memory():
+    service, memory = _corpus_service_and_memory()
+    before = _freshness(service.get_memory(memory, "c"))
+    after = _freshness(service.refresh_memory(memory, "c"))
+    assert before["created_at"] == after["created_at"]
+    assert before["recency_score"] < 0.05
+    assert after["recency_score"] == pytest.approx(1.0, abs=1e-3)
+    assert after["refreshed_at"] is not None
+    assert after["refresh_count"] == 1
+
+
+def test_refreshed_memory_leaves_the_stale_queue():
+    service, memory = _corpus_service_and_memory()
+    assert "c" in _ids(service.list_memories(memory, page=1, page_size=20, stale=True))
+    service.refresh_memory(memory, "c")
+    stale_ids = _ids(service.list_memories(memory, page=1, page_size=20, stale=True))
+    assert "c" not in stale_ids
+    assert "d" in stale_ids
+
+
+def test_refresh_memory_keeps_created_date_filters_on_created_at():
+    service, memory = _corpus_service_and_memory()
+    service.refresh_memory(memory, "c")
+    last_week = service.list_memories(memory, page=1, page_size=20, recent="7d")
+    assert "c" not in _ids(last_week)
+
+
+def test_refresh_memory_unknown_id_raises_not_found():
+    from services.admin_service import AdminMemoryNotFoundError
+
+    service, memory = _corpus_service_and_memory()
+    with pytest.raises(AdminMemoryNotFoundError):
+        service.refresh_memory(memory, "missing")
+    assert memory.updates == []
+
+
+def test_freshness_refresh_count_is_zero_for_malformed_counts():
+    from services.admin_service import _extract_refresh_count, _extract_refreshed_at
+
+    assert _extract_refresh_count({"refresh_count": True}) == 0
+    assert _extract_refresh_count({"refresh_count": -2}) == 0
+    assert _extract_refresh_count({"refresh_count": "3"}) == 0
+    assert _extract_refresh_count(None) == 0
+    assert _extract_refreshed_at({"refreshed_at": "garbage"}) is None
+    assert _extract_refreshed_at({}) is None
+
+
 # ---------------------------------------------------------------------------
 # Detail freshness reads created_at from the same source as the list
 # ---------------------------------------------------------------------------

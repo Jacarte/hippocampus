@@ -1554,6 +1554,58 @@ def test_admin_keep_unknown_memory_returns_404(monkeypatch: MonkeyPatch) -> None
         client.__exit__(None, None, None)
 
 
+def test_admin_refresh_marks_memory_without_token_and_keeps_other_fields(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client = _corpus_client(monkeypatch)
+    try:
+        before = client.get("/admin/memories/c").json()
+        response = client.post("/admin/memories/c/refresh")
+        assert response.status_code == 200, response.text
+        detail = response.json()
+        assert detail["content"] == "old procedure"
+        assert detail["metadata"]["type"] == "procedure"
+        assert detail["metadata"]["created_at"] == before["metadata"]["created_at"]
+        assert "decay_half_life_days" not in detail["metadata"]
+        assert detail["freshness"]["created_at"] == before["freshness"]["created_at"]
+        assert detail["freshness"]["refresh_count"] == 1
+        assert detail["freshness"]["refreshed_at"] == detail["metadata"]["refreshed_at"]
+        assert detail["freshness"]["recency_score"] > before["freshness"]["recency_score"]
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_admin_refresh_increments_count(monkeypatch: MonkeyPatch) -> None:
+    client = _corpus_client(monkeypatch)
+    try:
+        client.post("/admin/memories/c/refresh")
+        detail = client.post("/admin/memories/c/refresh").json()
+        assert detail["freshness"]["refresh_count"] == 2
+        listed = client.get("/admin/memories", params={"page_size": 100}).json()
+        item = next(entry for entry in listed["items"] if entry["memory_id"] == "c")
+        assert item["freshness"]["refresh_count"] == 2
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_admin_refresh_drops_memory_from_stale_filter(monkeypatch: MonkeyPatch) -> None:
+    client = _corpus_client(monkeypatch)
+    try:
+        assert "c" in _list_ids(client, stale="true")
+        client.post("/admin/memories/c/refresh")
+        assert "c" not in _list_ids(client, stale="true")
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_admin_refresh_unknown_memory_returns_404(monkeypatch: MonkeyPatch) -> None:
+    client = _corpus_client(monkeypatch)
+    try:
+        assert client.post("/admin/memories/nope/refresh").status_code == 404
+    finally:
+        client.__exit__(None, None, None)
+
+
 # -----------------------------------------------------------------------
 # Created-date window: created_from / created_to on the list, the summary,
 # and GET /admin/memories/created-range

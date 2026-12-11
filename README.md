@@ -74,6 +74,11 @@ Do not use it to reset Codex authentication.
 
 ## Changelog
 
+- Added a Refresh action for stale memories: `POST /admin/memories/{id}/refresh`
+  sets `refreshed_at` and increments `refresh_count`, so recency counts from the
+  refresh while `created_at`, text, type, pins and half-life stay unchanged. The CMS
+  has Refresh on the stale queue rows and the memory detail page; the Decay dashboard
+  uses the later of `created_at` and `refreshed_at`. Keep still stops decay entirely.
 - Added spaCy and the `en_core_web_sm` model to the server image, so Mem0 entity
   linking works (entity rows and search boost). Memories written before this have
   no entity rows; there is no backfill yet. The image grows by about 180 MB.

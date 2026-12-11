@@ -179,6 +179,10 @@ export const adminApi = {
   keepMemory(memoryId: string): Promise<AdminMemoryDetail> {
     return apiClient.post(`/admin/memories/${memoryId}/keep`)
   },
+  /** Makes a memory rank as new again without changing its created date. Needs no token. */
+  refreshMemory(memoryId: string): Promise<AdminMemoryDetail> {
+    return apiClient.post(`/admin/memories/${memoryId}/refresh`)
+  },
   recordVisit(memoryId: string, payload: VisitMemoryRequest): Promise<VisitMemoryResponse> {
     return apiClient.post(`/admin/memories/${memoryId}/visits`, payload)
   },

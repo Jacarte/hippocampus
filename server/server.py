@@ -936,6 +936,32 @@ def create_app(
         )
 
     @app.post(
+        "/admin/memories/{memory_id}/refresh",
+        summary="Admin refresh a memory's decay age",
+    )
+    def admin_refresh_memory(memory_id: str, request: Request) -> dict[str, Any]:
+        """Make a memory rank as new again without changing its created date.
+
+        Sets ``metadata.refreshed_at`` to now and increments
+        ``metadata.refresh_count``.  Text, ``created_at``, ``type``, ``pinned``,
+        the explicit half-life and ``ttl_expires_at`` are left untouched.  No
+        admin token is required.
+
+        Returns:
+            A dict shaped like :class:`AdminMemoryDetailResponse`.
+
+        Raises:
+            HTTPException 404: When the memory does not exist.
+        """
+        memory_instance = get_memory_instance(request)
+        return _execute_service_call(
+            "admin_refresh_memory",
+            lambda: request.app.state.admin_service.refresh_memory(
+                memory_instance, memory_id
+            ),
+        )
+
+    @app.post(
         "/admin/memories/{memory_id}/visits",
         summary="Admin record a visit for a memory",
     )
