@@ -104,6 +104,10 @@ export type FreshnessSummary = {
   created_at: string | null
   decay_half_life_days: number | null
   ttl_expires_at: string | null
+  /** Set by `POST /admin/memories/{id}/refresh`; null when never refreshed. Recency counts from the later of `created_at` and this. */
+  refreshed_at?: string | null
+  /** Times the memory was refreshed; 0 when never. Optional: older servers omit it. */
+  refresh_count?: number
   /** Optional: servers before the worklist change omit these fields. */
   recency_score?: number | null
   effective_half_life_days?: number | null

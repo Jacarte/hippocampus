@@ -372,6 +372,19 @@ class AdminFreshnessInfo(BaseModel):
             "``effective_half_life_days`` for the value the server applies."
         ),
     )
+    refreshed_at: str | None = Field(
+        default=None,
+        description=(
+            "ISO 8601 timestamp of the last ``POST /admin/memories/{id}/refresh``, "
+            "or ``None`` when never refreshed.  Recency counts from the later of "
+            "``created_at`` and this value."
+        ),
+    )
+    refresh_count: int = Field(
+        default=0,
+        ge=0,
+        description="How many times the memory was refreshed; ``0`` when never.",
+    )
     ttl_expires_at: str | None = Field(
         default=None,
         description=(

@@ -21,6 +21,7 @@ vi.mock('../lib/api/admin.ts', () => ({
     copyMemory: vi.fn(),
     setPinned: vi.fn(),
     keepMemory: vi.fn(),
+    refreshMemory: vi.fn(),
     recordVisit: vi.fn(),
     deleteMemory: vi.fn(),
     deleteEmptyMemories: vi.fn(),
@@ -34,6 +35,7 @@ const summaryMock = vi.mocked(adminApi.getWorklistSummary)
 const updateMemoryMock = vi.mocked(adminApi.updateMemory)
 const setPinnedMock = vi.mocked(adminApi.setPinned)
 const keepMock = vi.mocked(adminApi.keepMemory)
+const refreshMock = vi.mocked(adminApi.refreshMemory)
 const deleteMock = vi.mocked(adminApi.deleteMemory)
 
 const SUMMARY: WorklistSummary = {
@@ -368,6 +370,21 @@ describe('WorklistPage', () => {
       const metadata = updateMemoryMock.mock.calls[0]?.[1].metadata
       expect(metadata).not.toHaveProperty('pinned')
       expect(metadata).toMatchObject({ type: 'decision', decay_half_life_days: 30 })
+    })
+
+    it('refreshes a memory from its row and reloads the queue', async () => {
+      listMemoriesMock.mockResolvedValue(listResponse([memory({ memory_id: 'm5', metadata: { type: 'decision' } })]))
+      refreshMock.mockResolvedValue({} as never)
+      renderPage()
+
+      await screen.findByText('Content of m5.')
+      const refresh = within(rowOf('m5')).getByRole('button', { name: 'Refresh' })
+      expect(refresh).toHaveAttribute('title', 'Makes this memory rank as new again; keeps the original created date. Use Keep to stop decay entirely.')
+      fireEvent.click(refresh)
+
+      await waitFor(() => expect(refreshMock).toHaveBeenCalledWith('m5'))
+      await waitFor(() => expect(listMemoriesMock).toHaveBeenCalledTimes(2))
+      expect(summaryMock).toHaveBeenCalledTimes(2)
     })
 
     it('keeps a memory and reloads the queue and summary', async () => {

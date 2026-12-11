@@ -1452,6 +1452,9 @@ class HeuristicReranker:
     _NEUTRAL_RECENCY = 0.5
     _EXPIRED_TTL_PENALTY = 0.25
     _SECONDS_PER_DAY = 86400.0
+    # A ``refreshed_at`` further ahead of the clock than this is ignored, so a
+    # bad timestamp cannot keep a memory fresh indefinitely.
+    _REFRESH_CLOCK_SKEW_SECONDS = 300.0
 
     def __init__(
         self,
@@ -1553,19 +1556,21 @@ class HeuristicReranker:
         Implements the ``cms/src/lib/decay.ts`` formula:
         ``0.5 ** (age_days / half_life_days)``, quartered when
         ``ttl_expires_at`` is in the past, and neutral when the memory carries
-        no parseable ``created_at``.  Age is measured from ``created_at``
-        specifically -- never ``updated_at`` -- so that editing a memory does
-        not reset its decay curve.
+        no parseable timestamp.  Age is measured from the later of ``created_at``
+        and ``metadata.refreshed_at`` (see :meth:`_decay_anchor`) -- never
+        ``updated_at`` -- so that editing a memory does not reset its decay curve.
         """
         metadata = candidate.get("metadata")
         metadata = metadata if isinstance(metadata, dict) else {}
 
-        created_timestamp = self._created_timestamp(candidate, metadata)
-        if created_timestamp is None:
+        anchor_timestamp = self._decay_anchor(
+            self._created_timestamp(candidate, metadata), metadata, now_timestamp
+        )
+        if anchor_timestamp is None:
             return self._NEUTRAL_RECENCY
 
         half_life_days = self._half_life_days(metadata)
-        age_days = max(0.0, (now_timestamp - created_timestamp) / self._SECONDS_PER_DAY)
+        age_days = max(0.0, (now_timestamp - anchor_timestamp) / self._SECONDS_PER_DAY)
         recency = 0.5 ** (age_days / half_life_days)
 
         ttl_timestamp = self._parse_timestamp(metadata.get("ttl_expires_at"))
@@ -1573,6 +1578,33 @@ class HeuristicReranker:
             recency *= self._EXPIRED_TTL_PENALTY
 
         return recency
+
+    @classmethod
+    def _decay_anchor(
+        cls,
+        created_timestamp: float | None,
+        metadata: dict[str, Any],
+        now_timestamp: float,
+    ) -> float | None:
+        """Return the epoch seconds that decay age is counted from.
+
+        The later of ``created_at`` and ``metadata.refreshed_at``: a refresh
+        makes a memory rank as new again without moving its created date.  A
+        ``refreshed_at`` that is unparseable or more than the clock-skew allowance
+        in the future is ignored, and ``None`` means no usable timestamp.
+        """
+        refreshed_timestamp = cls._parse_timestamp(metadata.get("refreshed_at"))
+        if (
+            refreshed_timestamp is not None
+            and refreshed_timestamp > now_timestamp + cls._REFRESH_CLOCK_SKEW_SECONDS
+        ):
+            refreshed_timestamp = None
+        candidates = [
+            timestamp
+            for timestamp in (created_timestamp, refreshed_timestamp)
+            if timestamp is not None
+        ]
+        return max(candidates) if candidates else None
 
     @classmethod
     def _created_timestamp(

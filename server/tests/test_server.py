@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi.testclient import TestClient
+import pytest
 from pytest import LogCaptureFixture
 from pytest import MonkeyPatch
 from pytest import approx
@@ -2272,6 +2273,67 @@ def test_reranker_recency_score_prefers_top_level_created_at() -> None:
     }
 
     assert reranker._recency_score(candidate, now_timestamp=now) == approx(1.0, abs=1e-4)
+
+
+def test_reranker_recency_score_counts_from_later_refreshed_at() -> None:
+    reranker = HeuristicReranker(decay_enabled=True)
+    now = datetime.now(timezone.utc).timestamp()
+
+    # Created 700 days ago but refreshed a day ago: age is one day, not 700.
+    candidate = {
+        "id": "mem-refreshed",
+        "metadata": {
+            "type": "procedure",
+            "created_at": _iso_days_ago(700),
+            "refreshed_at": _iso_days_ago(1),
+        },
+    }
+
+    assert reranker._recency_score(candidate, now_timestamp=now) == approx(
+        0.5 ** (1 / 7), abs=1e-4
+    )
+
+
+def test_reranker_recency_score_ignores_refreshed_at_older_than_created_at() -> None:
+    reranker = HeuristicReranker(decay_enabled=True)
+    now = datetime.now(timezone.utc).timestamp()
+
+    candidate = {
+        "id": "mem-older-refresh",
+        "metadata": {
+            "type": "procedure",
+            "created_at": _iso_days_ago(7),
+            "refreshed_at": _iso_days_ago(30),
+        },
+    }
+
+    assert reranker._recency_score(candidate, now_timestamp=now) == approx(0.5, abs=1e-4)
+
+
+@pytest.mark.parametrize(
+    "refreshed_at",
+    [
+        "not-a-timestamp",
+        (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(),
+        None,
+    ],
+)
+def test_reranker_recency_score_falls_back_to_created_at_for_bad_refreshed_at(
+    refreshed_at: str | None,
+) -> None:
+    reranker = HeuristicReranker(decay_enabled=True)
+    now = datetime.now(timezone.utc).timestamp()
+
+    candidate = {
+        "id": "mem-bad-refresh",
+        "metadata": {
+            "type": "procedure",
+            "created_at": _iso_days_ago(7),
+            "refreshed_at": refreshed_at,
+        },
+    }
+
+    assert reranker._recency_score(candidate, now_timestamp=now) == approx(0.5, abs=1e-4)
 
 
 def test_reranker_recency_score_quarters_expired_ttl() -> None:

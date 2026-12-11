@@ -48,8 +48,12 @@ Memories written before this change have no entity rows (no backfill yet).
 
 - `/retrieve` reranks with `HeuristicReranker`; decay is on by default
   (`MEM0_RETRIEVAL_DECAY_ENABLED=true`, `MEM0_RETRIEVAL_DECAY_WEIGHT=0.05`).
-- `recency = 0.5 ** (age_days / half_life)`, from `created_at` (edits do not reset it);
-  expired `ttl_expires_at` quarters it. `score += recency * weight` (additive, max 0.05).
+- `recency = 0.5 ** (age_days / half_life)`, from the later of `created_at` and `metadata.refreshed_at`
+  (edits do not reset it; a refresh does, without moving `created_at`). A `refreshed_at` unparseable or more than
+  300 s in the future is ignored. Expired `ttl_expires_at` quarters it. `score += recency * weight` (additive, max 0.05).
+- `POST /admin/memories/{id}/refresh` (no token) sets `refreshed_at` (now) and increments `refresh_count`; nothing else changes.
+  The CMS mirror of the anchor is `decayAnchorMs` in `cms/src/lib/decay.ts`. The Grafana Decay dashboard uses
+  `GREATEST(created_at, refreshed_at)` as `anchor_at`. `recent=` and `created_from/to` still use `created_at`.
 - Half-life: explicit `decay_half_life_days`, else by type: decision/stable-fact 30d,
   procedure 7d, problem-fix 4d, anything else **including untyped: 30d** (was 4d until 2026-11-20;
   `_FALLBACK_HALF_LIFE_DAYS` in `retrieval_service.py` and `deriveHalfLifeDays` in `cms/src/lib/decay.ts`).
@@ -147,6 +151,7 @@ Existing: `mem0-overview`, `mem0-memory-operations`, `mem0-retrieval-pipeline`,
   - legacy wipe-capable routes: `POST /configure`, `DELETE /memories` (all, by identifier) and `POST /reset`.
 
   **Known limit, not fixed:** these stay unauthenticated, so any local client can use them: `POST /admin/memories/{id}/keep`,
+  `POST /admin/memories/{id}/refresh`,
   `POST /admin/memories`, `PUT /admin/memories/{id}`, `DELETE /admin/memories/{id}`, `DELETE /admin/memories/empty`,
   `POST /admin/memories/{id}/copy`, `PUT` and `DELETE /admin/projects/{hash}` (alias), `POST /admin/memories/{id}/visits`,
   `POST /admin/memories/{id}/triage` (LLM cost), the previews (`.../merge/preview`, `.../delete/preview`), every `GET`,
