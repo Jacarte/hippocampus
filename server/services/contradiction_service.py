@@ -33,7 +33,7 @@ from .pinned_memory import pinned_state
 from .query_events import EVENTS_LOGGER_NAME
 from .rework_service import ScopeRecord, _scope_filter, _unit_vector
 
-DEFAULT_MIN_SIMILARITY: float = 0.80
+DEFAULT_MIN_SIMILARITY: float = 0.82
 MIN_SIMILARITY_FLOOR: float = 0.50
 MIN_SIMILARITY_CEILING: float = 0.99
 #: Newest memories of the project considered per call; older ones are not scanned (``truncated``).

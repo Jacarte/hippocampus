@@ -201,7 +201,7 @@ def test_too_few_records_yield_no_pairs() -> None:
 
 @pytest.mark.parametrize(
     ("value", "expected"),
-    [(0.1, 0.5), (0.5, 0.5), (0.8, 0.8), (0.995, 0.99), (float("nan"), 0.8), (float("inf"), 0.8)],
+    [(0.1, 0.5), (0.5, 0.5), (0.8, 0.8), (0.995, 0.99), (float("nan"), 0.82), (float("inf"), 0.82)],
 )
 def test_min_similarity_is_clamped_to_half_to_ninety_nine(value: float, expected: float) -> None:
     assert clamp_min_similarity(value) == pytest.approx(expected)
@@ -266,7 +266,7 @@ def test_route_is_open_and_returns_the_pair_with_flags(monkeypatch: MonkeyPatch)
     assert response.status_code == 200
     body = response.json()
     assert body["project"] == {"hash": PROJECT_HASH, "name": "hippocampus"}
-    assert body["min_similarity"] == 0.8
+    assert body["min_similarity"] == 0.82
     assert body["scanned"] == 2
     assert body["truncated"] is False
     assert body["pair_total"] == 1

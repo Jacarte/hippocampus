@@ -242,7 +242,7 @@ LLM call. Code: `server/services/triage_service.py`, `server/routes_triage.py`.
 ## Possible contradictions
 
 Mem0 never resolves conflicting memories; it blocks only exact-text duplicates. `GET /admin/contradictions?project=<hash|scope>&limit=&min_similarity=`
-lists pairs of memories in one project whose stored vectors have cosine similarity at least `min_similarity` (default 0.80, clamped to 0.50-0.99)
+lists pairs of memories in one project whose stored vectors have cosine similarity at least `min_similarity` (default 0.82, matching the Rework default, clamped to 0.50-0.99)
 but whose normalized text differs (the `_content_hash` normalization, so exact duplicates are excluded). Read-only, open (no admin token), no LLM call,
 no write. The CMS page `/contradictions` shows the pairs; "Review in Rework" starts a Rework run over just those two ids (`POST /admin/rework/runs`
 with `memory_ids`, token required, the user clicks).
@@ -252,7 +252,7 @@ with `memory_ids`, token required, the user clicks).
 - Heuristic (deterministic, no model): a pair is flagged `heuristic: numeric_or_negation_diff` when both texts carry numbers and the number sets differ,
   or only one text contains a negation word (not, no, never, don't, without, ...). Flagged pairs rank first, then by similarity. Unflagged pairs are
   listed too (similar wording, different text), so expect false positives such as "Use 3 workers" vs "Use 3 workers and 2 queues".
-- Pairs between `min_similarity` and the Rework grouping threshold (`MEM0_REWORK_SIMILARITY_THRESHOLD`, default 0.82) make a Rework run with no LLM call.
+- The default `min_similarity` equals the Rework default (0.82). If `MEM0_REWORK_SIMILARITY_THRESHOLD` is raised above it, or a lower `min_similarity` is passed, pairs in between make a Rework run with no LLM call.
 - Code: `server/services/contradiction_service.py`, `server/routes_contradictions.py`, `server/api_models_contradictions.py`.
 - Event: one `{"event":"contradictions",...}` line with the project hash and counts only (no memory ids or text).
 
