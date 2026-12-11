@@ -310,3 +310,29 @@ def test_route_clamps_min_similarity(monkeypatch: MonkeyPatch) -> None:
     assert body["min_similarity"] == 0.5
     body = client.get("/admin/contradictions", params={"project": PROJECT_HASH, "min_similarity": 1}).json()
     assert body["min_similarity"] == 0.99
+
+
+def test_differing_numbers_in_unrelated_wording_are_not_flagged() -> None:
+    scan = find_contradictions(
+        [
+            _record("a", "For PR #310 the reviewer asked about the migration compat check on 14 files", 1.0),
+            _record("b", "GPE-1312 chose a Go tool, with 3 subcommands, for rollback of sql scripts", 0.95, created_at="2026-02-01T00:00:00+00:00"),
+        ],
+        min_similarity=0.8,
+        limit=20,
+    )
+    assert scan.pair_total == 1
+    assert scan.flagged_total == 0
+    assert scan.candidates[0].heuristic is None
+
+
+def test_many_differing_numbers_are_not_flagged_even_with_similar_wording() -> None:
+    scan = find_contradictions(
+        [
+            _record("a", "Release notes list tickets 101 102 103 for the billing service", 1.0),
+            _record("b", "Release notes list tickets 201 202 203 for the billing service", 0.95, created_at="2026-02-01T00:00:00+00:00"),
+        ],
+        min_similarity=0.8,
+        limit=20,
+    )
+    assert scan.flagged_total == 0

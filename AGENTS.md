@@ -249,9 +249,10 @@ with `memory_ids`, token required, the user clicks).
 
 - `project` takes a 12- or 24-char hash or a `...:project:<hash>` scope id; anything else is 422. `limit` defaults to 20, max 100.
 - Scans at most the 2000 newest vectors of the project (`scanned`, `truncated`). Pair similarity is one matrix product (numpy); the pair list is capped by `limit`, `pair_total` counts all.
-- Heuristic (deterministic, no model): a pair is flagged `heuristic: numeric_or_negation_diff` when both texts carry numbers and the number sets differ,
-  or only one text contains a negation word (not, no, never, don't, without, ...). Flagged pairs rank first, then by similarity. Unflagged pairs are
-  listed too (similar wording, different text), so expect false positives such as "Use 3 workers" vs "Use 3 workers and 2 queues".
+- Heuristic (deterministic, no model): a pair is flagged `heuristic: numeric_or_negation_diff` only when the two texts are worded alike (Jaccard overlap of
+  non-number, non-negation words >= 0.5, `MIN_WORD_OVERLAP`) and either both carry numbers that differ in at most 4 values (`MAX_NUMBER_DIFF`) or only one text
+  contains a negation word (not, no, never, don't, without, ...). Without the wording check ~95% of one real project's pairs were flagged (ids and PR numbers
+  always differ). Flagged pairs rank first, then by similarity. Unflagged pairs are listed too. Misses antonyms and synonyms ("Redis" vs "Valkey").
 - The default `min_similarity` equals the Rework default (0.82). If `MEM0_REWORK_SIMILARITY_THRESHOLD` is raised above it, or a lower `min_similarity` is passed, pairs in between make a Rework run with no LLM call.
 - Code: `server/services/contradiction_service.py`, `server/routes_contradictions.py`, `server/api_models_contradictions.py`.
 - Event: one `{"event":"contradictions",...}` line with the project hash and counts only (no memory ids or text).
