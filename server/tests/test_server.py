@@ -24,6 +24,9 @@ from services.retrieval_service import (
 from services.memory_policy import DEFAULT_MEMORY_INSTRUCTIONS
 
 
+_ADMIN_HEADERS = {"X-Admin-Token": "test-admin-token"}
+
+
 def test_health_and_configure_smoke_without_live_dependencies(monkeypatch: MonkeyPatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("MEM0_CUSTOM_INSTRUCTIONS", raising=False)
@@ -69,7 +72,7 @@ def test_health_and_configure_smoke_without_live_dependencies(monkeypatch: Monke
             "history_db_path": "/tmp/history.db",
         }
 
-        configure_response = client.post("/configure", json=config)
+        configure_response = client.post("/configure", json=config, headers=_ADMIN_HEADERS)
 
     assert configure_response.status_code == 200
     assert configure_response.json() == {"message": "Configuration set successfully"}
@@ -123,7 +126,7 @@ def test_configure_logs_redact_sensitive_runtime_config(
     with TestClient(app) as client:
         caplog.clear()
         with caplog.at_level(logging.INFO):
-            configure_response = client.post("/configure", json=config)
+            configure_response = client.post("/configure", json=config, headers=_ADMIN_HEADERS)
 
     assert configure_response.status_code == 200
     rendered_logs = "\n".join(record.message for record in caplog.records)
@@ -216,7 +219,7 @@ def test_crud_search_history_routes_delegate_through_service_layer(
     }
 
     with TestClient(app) as client:
-        assert client.post("/configure", json=config).status_code == 200
+        assert client.post("/configure", json=config, headers=_ADMIN_HEADERS).status_code == 200
 
         create_response = client.post(
             "/memories",
@@ -285,13 +288,13 @@ def test_crud_search_history_routes_delegate_through_service_layer(
         assert delete_response.status_code == 200
         assert delete_response.json() == {"message": "Memory deleted successfully"}
 
-        delete_all_response = client.delete("/memories", params={"user_id": "user-1"})
+        delete_all_response = client.delete("/memories", params={"user_id": "user-1"}, headers=_ADMIN_HEADERS)
         assert delete_all_response.status_code == 200
         assert delete_all_response.json() == {
             "message": "All relevant memories deleted"
         }
 
-        reset_response = client.post("/reset")
+        reset_response = client.post("/reset", headers=_ADMIN_HEADERS)
         assert reset_response.status_code == 200
         assert reset_response.json() == {"message": "All memories reset"}
 
@@ -425,7 +428,7 @@ def test_structured_anchor_metadata_is_persisted_and_canonicalized(
     }
 
     with TestClient(app) as client:
-        assert client.post("/configure", json=config).status_code == 200
+        assert client.post("/configure", json=config, headers=_ADMIN_HEADERS).status_code == 200
 
         create_response = client.post(
             "/memories",
@@ -529,7 +532,7 @@ def test_legacy_or_unresolved_memories_return_null_anchor_without_failure(
     }
 
     with TestClient(app) as client:
-        assert client.post("/configure", json=config).status_code == 200
+        assert client.post("/configure", json=config, headers=_ADMIN_HEADERS).status_code == 200
 
         legacy_response = client.get("/memories/legacy-memory")
         assert legacy_response.status_code == 200
@@ -632,7 +635,7 @@ def test_read_search_and_history_return_anchor_aware_generic_json(
     }
 
     with TestClient(app) as client:
-        assert client.post("/configure", json=config).status_code == 200
+        assert client.post("/configure", json=config, headers=_ADMIN_HEADERS).status_code == 200
 
         read_response = client.get("/memories/anchored-memory")
         assert read_response.status_code == 200
@@ -709,7 +712,7 @@ def test_write_derives_commit_pinned_anchor_from_anchor_context(
     }
 
     with TestClient(app) as client:
-        assert client.post("/configure", json=config).status_code == 200
+        assert client.post("/configure", json=config, headers=_ADMIN_HEADERS).status_code == 200
 
         create_response = client.post(
             "/memories",
@@ -801,7 +804,7 @@ def test_write_with_incomplete_anchor_context_stays_derived_and_non_fatal(
     }
 
     with TestClient(app) as client:
-        assert client.post("/configure", json=config).status_code == 200
+        assert client.post("/configure", json=config, headers=_ADMIN_HEADERS).status_code == 200
 
         create_response = client.post(
             "/memories",
@@ -900,7 +903,7 @@ def test_search_propagates_correlation_id_and_structured_retrieval_trace(
     }
 
     with TestClient(app) as client:
-        assert client.post("/configure", json=config).status_code == 200
+        assert client.post("/configure", json=config, headers=_ADMIN_HEADERS).status_code == 200
 
         correlation_id = "corr-search-123"
         caplog.clear()
@@ -1054,7 +1057,7 @@ def test_retrieve_returns_fused_ranked_results_with_capabilities(
     }
 
     with TestClient(app) as client:
-        assert client.post("/configure", json=config).status_code == 200
+        assert client.post("/configure", json=config, headers=_ADMIN_HEADERS).status_code == 200
 
         caplog.clear()
         with caplog.at_level(logging.INFO):
@@ -1152,7 +1155,7 @@ def test_retrieve_degrades_to_lexical_results_when_semantic_fails(
     }
 
     with TestClient(app) as client:
-        assert client.post("/configure", json=config).status_code == 200
+        assert client.post("/configure", json=config, headers=_ADMIN_HEADERS).status_code == 200
         retrieve_response = client.post(
             "/retrieve",
             json={
@@ -1233,7 +1236,7 @@ def test_retrieve_ignores_include_cold_context_control_flag_for_filtering(
     }
 
     with TestClient(app) as client:
-        assert client.post("/configure", json=config).status_code == 200
+        assert client.post("/configure", json=config, headers=_ADMIN_HEADERS).status_code == 200
         retrieve_response = client.post(
             "/retrieve",
             json={
@@ -1321,7 +1324,7 @@ def test_retrieve_returns_fused_results_when_rerank_fails(monkeypatch: MonkeyPat
     }
 
     with TestClient(app) as client:
-        assert client.post("/configure", json=config).status_code == 200
+        assert client.post("/configure", json=config, headers=_ADMIN_HEADERS).status_code == 200
         retrieve_response = client.post(
             "/retrieve",
             json={
@@ -1449,7 +1452,7 @@ def test_regression_search_result_retrieval_field_exact_shape(
     app = server.create_app(memory_factory=FakeMemory, startup_enabled=False)
 
     with TestClient(app) as client:
-        assert client.post("/configure", json=_MINIMAL_CONFIG).status_code == 200
+        assert client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS).status_code == 200
 
         resp = client.post(
             "/search",
@@ -1496,7 +1499,7 @@ def test_regression_search_trace_retrieval_nested_field_contract(
     app = server.create_app(memory_factory=FakeMemory, startup_enabled=False)
 
     with TestClient(app) as client:
-        assert client.post("/configure", json=_MINIMAL_CONFIG).status_code == 200
+        assert client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS).status_code == 200
 
         resp = client.post(
             "/search",
@@ -1570,7 +1573,7 @@ def test_regression_retrieve_backend_capabilities_field_contract(
     app = server.create_app(memory_factory=FakeMemory, startup_enabled=False)
 
     with TestClient(app) as client:
-        assert client.post("/configure", json=_MINIMAL_CONFIG).status_code == 200
+        assert client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS).status_code == 200
 
         resp = client.post(
             "/retrieve",
@@ -1641,7 +1644,7 @@ def test_regression_retrieve_degradation_reasons_is_empty_list_when_healthy(
     app = server.create_app(memory_factory=FakeMemory, startup_enabled=False)
 
     with TestClient(app) as client:
-        assert client.post("/configure", json=_MINIMAL_CONFIG).status_code == 200
+        assert client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS).status_code == 200
 
         resp = client.post(
             "/retrieve",
@@ -1698,7 +1701,7 @@ def test_regression_retrieve_degradation_reasons_semantic_unavailable(
     app = server.create_app(memory_factory=FakeMemory, startup_enabled=False)
 
     with TestClient(app) as client:
-        assert client.post("/configure", json=_MINIMAL_CONFIG).status_code == 200
+        assert client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS).status_code == 200
 
         resp = client.post(
             "/retrieve",
@@ -1763,7 +1766,7 @@ def test_regression_retrieve_result_retrieval_meta_field_contract(
     app = server.create_app(memory_factory=FakeMemory, startup_enabled=False)
 
     with TestClient(app) as client:
-        assert client.post("/configure", json=_MINIMAL_CONFIG).status_code == 200
+        assert client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS).status_code == 200
 
         resp = client.post(
             "/retrieve",
@@ -1815,7 +1818,7 @@ def test_regression_memory_crud_create_list_get_delete_response_shapes(
     app = server.create_app(memory_factory=FakeMemory, startup_enabled=False)
 
     with TestClient(app) as client:
-        assert client.post("/configure", json=_MINIMAL_CONFIG).status_code == 200
+        assert client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS).status_code == 200
 
         # CREATE
         create_resp = client.post(
@@ -1859,14 +1862,14 @@ def test_regression_memory_crud_create_list_get_delete_response_shapes(
         )
 
         # DELETE all
-        delete_all_resp = client.delete("/memories", params={"user_id": "user-reg"})
+        delete_all_resp = client.delete("/memories", params={"user_id": "user-reg"}, headers=_ADMIN_HEADERS)
         assert delete_all_resp.status_code == 200
         assert delete_all_resp.json() == {"message": "All relevant memories deleted"}, (
             "Delete all must return exact message"
         )
 
         # RESET
-        reset_resp = client.post("/reset")
+        reset_resp = client.post("/reset", headers=_ADMIN_HEADERS)
         assert reset_resp.status_code == 200
         assert reset_resp.json() == {"message": "All memories reset"}, (
             "Reset must return exact message"
@@ -1912,7 +1915,7 @@ def test_regression_retrieve_trace_retrieval_contains_backend_capabilities(
     app = server.create_app(memory_factory=FakeMemory, startup_enabled=False)
 
     with TestClient(app) as client:
-        assert client.post("/configure", json=_MINIMAL_CONFIG).status_code == 200
+        assert client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS).status_code == 200
 
         resp = client.post(
             "/retrieve",
@@ -2467,7 +2470,7 @@ def _retrieve_decay_ordering(monkeypatch: MonkeyPatch) -> "dict[str, Any]":
     )
 
     with TestClient(app) as client:
-        assert client.post("/configure", json=_MINIMAL_CONFIG).status_code == 200
+        assert client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS).status_code == 200
         response = client.post(
             "/retrieve",
             json={
@@ -2536,7 +2539,7 @@ def test_retrieve_decay_capability_is_false_when_rerank_fails(
     app.state.memory_service._retrieval_service._reranker = FailingReranker()
 
     with TestClient(app) as client:
-        assert client.post("/configure", json=_MINIMAL_CONFIG).status_code == 200
+        assert client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS).status_code == 200
         response = client.post(
             "/retrieve",
             json={

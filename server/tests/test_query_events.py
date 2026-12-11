@@ -21,6 +21,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from services import query_events
 
+_ADMIN_HEADERS = {"X-Admin-Token": "test-admin-token"}
+
+
 _CONFIG: dict[str, Any] = {
     "version": "v1.1",
     "vector_store": {"provider": "pgvector", "config": {}},
@@ -98,7 +101,7 @@ def _build_client(
     app = server.create_app(memory_factory=FakeMemory, startup_enabled=False)
     client = TestClient(app)
     client.__enter__()
-    assert client.post("/configure", json=_CONFIG).status_code == 200
+    assert client.post("/configure", json=_CONFIG, headers=_ADMIN_HEADERS).status_code == 200
     return client
 
 
