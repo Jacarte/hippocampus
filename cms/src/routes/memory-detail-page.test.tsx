@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import '@testing-library/jest-dom/vitest'
 
 import { MemoryDetailPage } from './memory-detail-page.tsx'
+import { MemorySaveToastProvider } from '../components/memory-save-toast.tsx'
 import type { AdminMemoryDetail } from '../lib/api/types.ts'
 import { ApiError } from '../lib/api/client.ts'
 import type { ProjectRef } from '../lib/api/types.ts'
@@ -55,10 +56,12 @@ function detail(metadata: Record<string, unknown> | null): AdminMemoryDetail {
 function renderDetail() {
   return render(
     <MemoryRouter initialEntries={['/library/mem-42']}>
-      <Routes>
-        <Route path="/library/:memoryId" element={<MemoryDetailPage />} />
-        <Route path="/library" element={<p>Library list</p>} />
-      </Routes>
+      <MemorySaveToastProvider>
+        <Routes>
+          <Route path="/library/:memoryId" element={<MemoryDetailPage />} />
+          <Route path="/library" element={<p>Library list</p>} />
+        </Routes>
+      </MemorySaveToastProvider>
     </MemoryRouter>,
   )
 }

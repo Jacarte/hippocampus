@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
 import { adminApi } from '../lib/api/admin.ts'
 import { getBackendDisplayUrl } from '../lib/config.ts'
+import { MemorySaveToastProvider } from './memory-save-toast.tsx'
 import { WhoAmI } from './who-am-i.tsx'
 
 type BackendState = 'loading' | 'ready' | 'offline'
@@ -98,7 +99,9 @@ export function AppShell() {
         </header>
 
         <main className="content-shell">
-          <Outlet />
+          <MemorySaveToastProvider>
+            <Outlet />
+          </MemorySaveToastProvider>
         </main>
       </div>
     </div>
