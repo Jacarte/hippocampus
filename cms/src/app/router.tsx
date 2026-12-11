@@ -1,6 +1,7 @@
 import { Navigate, createBrowserRouter, type RouteObject } from 'react-router-dom'
 import { AppShell } from '../components/app-shell.tsx'
 import { AddPage } from '../routes/add-page.tsx'
+import { ContradictionsPage } from '../routes/contradictions-page.tsx'
 import { LibraryPage } from '../routes/library-page.tsx'
 import { MemoryDetailPage } from '../routes/memory-detail-page.tsx'
 import { PendingPinsPage } from '../routes/pending-pins-page.tsx'
@@ -41,6 +42,10 @@ export const appRoutes: RouteObject[] = [
       {
         path: 'projects',
         element: <ProjectsPage />,
+      },
+      {
+        path: 'contradictions',
+        element: <ContradictionsPage />,
       },
       {
         path: 'rework',

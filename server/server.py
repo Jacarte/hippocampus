@@ -37,6 +37,7 @@ from services.admin_service import (
     AdminService,
     parse_created_window,
 )
+from routes_contradictions import build_contradictions_router
 from routes_merge import create_merge_router
 from routes_rework import build_rework_router
 from routes_triage import build_triage_router
@@ -961,6 +962,7 @@ def create_app(
     app.include_router(create_merge_router(require_pin_admin_token))
     app.include_router(build_rework_router(require_pin_admin_token))
     app.include_router(build_triage_router())
+    app.include_router(build_contradictions_router())
     return app
 
 

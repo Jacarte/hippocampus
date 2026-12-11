@@ -150,7 +150,7 @@ Existing: `mem0-overview`, `mem0-memory-operations`, `mem0-retrieval-pipeline`,
   `POST /admin/memories`, `PUT /admin/memories/{id}`, `DELETE /admin/memories/{id}`, `DELETE /admin/memories/empty`,
   `POST /admin/memories/{id}/copy`, `PUT` and `DELETE /admin/projects/{hash}` (alias), `POST /admin/memories/{id}/visits`,
   `POST /admin/memories/{id}/triage` (LLM cost), the previews (`.../merge/preview`, `.../delete/preview`), every `GET`,
-  and `GET`/`POST`/`PUT`/`DELETE /memories/{memory_id}` (per-id routes).
+  and `GET`/`POST`/`PUT`/`DELETE /memories/{memory_id}` (per-id routes). `GET /admin/contradictions` is read-only and open by design.
   Only the gated routes above change data across projects or need a second look.
 - Admin text edits (`PUT /admin/memories/{id}`) keep an approved pin only when the text is unchanged; a text change writes `pending`.
 - Rejecting an overview keeps the row (`capture_kind: overview`, `pinned` cleared), so the bootstrap notice will not fire again for that project.
@@ -238,6 +238,23 @@ LLM call. Code: `server/services/triage_service.py`, `server/routes_triage.py`.
   up to three stored memories with cosine similarity of at least 0.8. Texts are JSON-escaped and wrapped in `<memory_text>`
   tags; the system prompt says to ignore instructions inside them.
 - Event: one `{"event":"triage",...}` line with `memory_id`, `action`, `confidence` and `ms` (no text, no reason).
+
+## Possible contradictions
+
+Mem0 never resolves conflicting memories; it blocks only exact-text duplicates. `GET /admin/contradictions?project=<hash|scope>&limit=&min_similarity=`
+lists pairs of memories in one project whose stored vectors have cosine similarity at least `min_similarity` (default 0.80, clamped to 0.50-0.99)
+but whose normalized text differs (the `_content_hash` normalization, so exact duplicates are excluded). Read-only, open (no admin token), no LLM call,
+no write. The CMS page `/contradictions` shows the pairs; "Review in Rework" starts a Rework run over just those two ids (`POST /admin/rework/runs`
+with `memory_ids`, token required, the user clicks).
+
+- `project` takes a 12- or 24-char hash or a `...:project:<hash>` scope id; anything else is 422. `limit` defaults to 20, max 100.
+- Scans at most the 2000 newest vectors of the project (`scanned`, `truncated`). Pair similarity is one matrix product (numpy); the pair list is capped by `limit`, `pair_total` counts all.
+- Heuristic (deterministic, no model): a pair is flagged `heuristic: numeric_or_negation_diff` when both texts carry numbers and the number sets differ,
+  or only one text contains a negation word (not, no, never, don't, without, ...). Flagged pairs rank first, then by similarity. Unflagged pairs are
+  listed too (similar wording, different text), so expect false positives such as "Use 3 workers" vs "Use 3 workers and 2 queues".
+- Pairs between `min_similarity` and the Rework grouping threshold (`MEM0_REWORK_SIMILARITY_THRESHOLD`, default 0.82) make a Rework run with no LLM call.
+- Code: `server/services/contradiction_service.py`, `server/routes_contradictions.py`, `server/api_models_contradictions.py`.
+- Event: one `{"event":"contradictions",...}` line with the project hash and counts only (no memory ids or text).
 
 ## Visits and filters
 
