@@ -37,6 +37,13 @@ Start with `./start.sh`; rebuild one service with `docker compose up -d --build 
 - `autoCapture` writes only to the project `user_id`.
 - The pi client sends no `agent_id`, so the `agent_id` label/dropdown is empty.
 
+## Entity linking
+
+Mem0's entity extraction and boost need spaCy. The image installs `mem0ai[nlp]` (`server/requirements.txt`) and the
+`en_core_web_sm` model (`Dockerfile`). Check: the server log shows `spaCy full model loaded` (the old failure was a
+WARNING `spaCy is not installed`) and Postgres has `mem0_memories_entities`, created on the first entity add.
+Memories written before this change have no entity rows (no backfill yet).
+
 ## Retrieval and decay
 
 - `/retrieve` reranks with `HeuristicReranker`; decay is on by default
