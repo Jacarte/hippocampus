@@ -11,6 +11,8 @@ import type { ProjectRef } from '../lib/api/types.ts'
 
 vi.mock('../lib/api/admin.ts', () => ({
   adminApi: {
+    getEntityCoverage: vi.fn(() => Promise.resolve({ memories_total: 0, memories_with_entities: 0 })),
+    getMemoryEntities: vi.fn(() => Promise.resolve({ memory_id: '', entities: [] })),
     listMemories: vi.fn(),
     getHealth: vi.fn(),
     listScopes: vi.fn(),

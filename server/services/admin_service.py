@@ -899,6 +899,7 @@ class AdminService:
         created_window: AdminCreatedWindow | None = None,
         pinned_first: bool = False,
         visited: Literal["visited", "never"] | None = None,
+        run_id: str | None = None,
     ) -> dict[str, Any]:
         """List memories with normalized aggregates.
 
@@ -985,6 +986,8 @@ class AdminService:
                 then the rest, before paging (see above).
             visited: ``"visited"`` keeps rows with a recorded visit,
                 ``"never"`` keeps rows without one; ``None`` means no filter.
+            run_id: Optional exact filter on the top-level ``run_id`` (the
+                pi session id); ``None`` or whitespace-only means no filter.
 
         Returns:
             A dict with ``items``, ``page``, ``page_size``, ``total_items``,
@@ -1004,6 +1007,7 @@ class AdminService:
         normalized_query = (query or "").strip()
         normalized_type = (type or "").strip()
         normalized_project = (project or "").strip()
+        normalized_run_id = (run_id or "").strip()
         scope_provided = scope is not None and scope_id is not None and bool(scope_id)
         now_timestamp = _now_timestamp()
 
@@ -1123,6 +1127,13 @@ class AdminService:
                 return project_directory.resolve(project_hash).name.casefold() == project_needle
 
             items = [record for record in items if _matches_project(record)]
+
+        if normalized_run_id:
+            items = [
+                record
+                for record in items
+                if self._run_id_of(record) == normalized_run_id
+            ]
 
         if pinned is not None:
             items = [
@@ -1631,6 +1642,7 @@ class AdminService:
                 aggregate, metadata, record, now_timestamp=now_timestamp
             ),
             "project": project_directory.project_ref(scope_id),
+            "run_id": self._run_id_of(record),
         }
 
     def _load_unscoped_records(self, memory_instance: Any) -> list[Any]:
@@ -2070,6 +2082,7 @@ class AdminService:
             "pinned": pinned_state(metadata),
             "popularity": self._popularity_payload(aggregate, max_total),
             "freshness": self._freshness_payload(aggregate, metadata, record),
+            "run_id": self._run_id_of(record),
             "audit": AdminAuditInfo(
                 impersonated_by=self._extract_impersonated_by(metadata),
                 copied_from=self._extract_copied_from(metadata),
@@ -2204,6 +2217,16 @@ class AdminService:
             return None
         metadata = record.get("metadata")
         return metadata if isinstance(metadata, dict) else None
+
+    @staticmethod
+    def _run_id_of(record: Any) -> str | None:
+        """Return the top-level ``run_id`` (the pi session id) or ``None`` when absent or blank."""
+        if not isinstance(record, dict):
+            return None
+        value = record.get("run_id")
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        return None
 
     @staticmethod
     def _extract_memory_id(record: Any) -> str:

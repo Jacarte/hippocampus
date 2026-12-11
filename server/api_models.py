@@ -500,6 +500,10 @@ class AdminMemoryListItem(BaseModel):
         default=None,
         description="Project of the memory's scope id; null for non-project scopes.",
     )
+    run_id: str | None = Field(
+        default=None,
+        description="Pi session id (top-level run_id) the memory was written in; null when absent.",
+    )
 
 
 class AdminMemoryListResponse(BaseModel):
@@ -571,6 +575,10 @@ class AdminMemoryDetailResponse(BaseModel):
     project: AdminProjectRef | None = Field(
         default=None,
         description="Project of the memory's scope id; null for non-project scopes.",
+    )
+    run_id: str | None = Field(
+        default=None,
+        description="Pi session id (top-level run_id) the memory was written in; null when absent.",
     )
 
 

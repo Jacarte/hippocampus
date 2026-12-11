@@ -40,6 +40,10 @@ type MemoryListShellProps = {
   project?: string
   pinned?: PinnedFilter
   visited?: VisitedFilter
+  /** Pi session id (`run_id`) to keep; empty or undefined means all sessions. */
+  run?: string
+  /** Filters the list by a row's session; the Library passes its URL-backed setter. */
+  onSessionFilter?: (runId: string) => void
   /** Created window, local calendar days; empty or undefined leaves that end open. */
   createdFrom?: string
   createdTo?: string
@@ -71,6 +75,8 @@ export function MemoryListShell({
   project,
   pinned,
   visited,
+  run,
+  onSessionFilter,
   createdFrom,
   createdTo,
   refreshKey,
@@ -99,7 +105,7 @@ export function MemoryListShell({
 
   // A new filter set starts on page one with nothing selected. The filter key is compared during
   // render, so the request below never runs for the old page.
-  const filterKey = JSON.stringify([scope, scopeId, query ?? '', type ?? '', project ?? '', pinned ?? '', visited ?? '', createdFrom ?? '', createdTo ?? ''])
+  const filterKey = JSON.stringify([scope, scopeId, query ?? '', type ?? '', project ?? '', pinned ?? '', visited ?? '', run ?? '', createdFrom ?? '', createdTo ?? ''])
   const [seenFilterKey, setSeenFilterKey] = useState(filterKey)
   if (filterKey !== seenFilterKey) {
     setSeenFilterKey(filterKey)
@@ -123,6 +129,7 @@ export function MemoryListShell({
       ...(project ? { project } : {}),
       ...(pinned ? { pinned } : {}),
       ...(visited ? { visited } : {}),
+      ...(run ? { runId: run } : {}),
       ...(createdFrom ? { createdFrom } : {}),
       ...(createdTo ? { createdTo } : {}),
       pinnedFirst: true,
@@ -151,7 +158,7 @@ export function MemoryListShell({
     return () => {
       cancelled = true
     }
-  }, [requestKey, scope, scopeId, query, type, project, pinned, visited, createdFrom, createdTo, page, onTotalCount])
+  }, [requestKey, scope, scopeId, query, type, project, pinned, visited, run, createdFrom, createdTo, page, onTotalCount])
 
   const loading = listState?.requestKey !== requestKey
   const response = loading ? undefined : listState?.response
@@ -429,6 +436,7 @@ export function MemoryListShell({
                 busy: rowBusyIds.has(memory.memory_id) || pinning,
                 onDecision: (decision) => handleRowPin(memory.memory_id, decision),
               }}
+              onSessionFilter={onSessionFilter}
               actions={
                 <>
                   <Link className="button-text" to={`/library/${memory.memory_id}`}>
