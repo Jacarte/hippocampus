@@ -6,8 +6,11 @@ normalized texts differ, so an admin can review them and start a Rework run. Not
 and no LLM is called.
 
 The heuristic is deterministic and deliberately simple. A pair is flagged
-``numeric_or_negation_diff`` when both texts carry numbers and the number sets differ, or when
-only one text contains a negation word. Flagged pairs rank first, then pairs by similarity.
+``numeric_or_negation_diff`` when the two texts are worded alike (word overlap of at least
+``MIN_WORD_OVERLAP``, numbers and negation words excluded) and either both carry numbers that differ
+in at most ``MAX_NUMBER_DIFF`` values, or only one contains a negation word. Without the wording
+check almost every pair in a developer corpus is flagged, because ids and PR numbers always differ.
+Flagged pairs rank first, then pairs by similarity.
 
 Only the event line (counts, ids and timings, never memory text) reaches the ``mem0.events``
 logger.
@@ -39,9 +42,14 @@ MIN_SIMILARITY_CEILING: float = 0.99
 #: Newest memories of the project considered per call; older ones are not scanned (``truncated``).
 SCAN_LIMIT: int = 2000
 HEURISTIC_NUMERIC_OR_NEGATION: str = "numeric_or_negation_diff"
+#: Jaccard overlap of the non-number, non-negation words a pair needs before it can be flagged.
+MIN_WORD_OVERLAP: float = 0.5
+#: Most numbers (both sides together) that may differ; more means two unrelated texts, not one changed value.
+MAX_NUMBER_DIFF: int = 4
 
 _NUMBER = re.compile(r"\d+(?:\.\d+)*")
 _WORD = re.compile(r"[a-z0-9]+(?:['._\-][a-z0-9]+)*")
+_ALPHA_WORD = re.compile(r"[a-z]+(?:['_\-][a-z]+)*")
 #: Words that flip the meaning of a sentence. Matched as whole tokens after casefolding.
 _NEGATION_WORDS: frozenset[str] = frozenset(
     {
@@ -61,6 +69,7 @@ class _Features:
     digest: str | None
     numbers: frozenset[str]
     negated: bool
+    words: frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -98,11 +107,16 @@ def _features(text: str) -> _Features:
         digest=_content_hash(text),
         numbers=frozenset(_NUMBER.findall(folded)),
         negated=not _NEGATION_WORDS.isdisjoint(words),
+        words=frozenset(_ALPHA_WORD.findall(folded)) - _NEGATION_WORDS,
     )
 
 
 def _heuristic_of(left: _Features, right: _Features) -> str | None:
-    numbers_differ = bool(left.numbers) and bool(right.numbers) and left.numbers != right.numbers
+    union = left.words | right.words
+    if not union or len(left.words & right.words) / len(union) < MIN_WORD_OVERLAP:
+        return None
+    changed = len(left.numbers ^ right.numbers)
+    numbers_differ = bool(left.numbers) and bool(right.numbers) and 0 < changed <= MAX_NUMBER_DIFF
     negation_differs = left.negated != right.negated
     return HEURISTIC_NUMERIC_OR_NEGATION if numbers_differ or negation_differs else None
 
