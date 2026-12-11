@@ -574,24 +574,6 @@ class VisitStore:
             for row in rows
         ]
 
-    def total_visits_globally(self) -> int:
-        """Return the total number of visit events recorded across all memories.
-
-        This is exposed primarily so the admin service can compute the
-        ``visit_ratio`` popularity signal when the most-visited counter is
-        not yet available.  Aggregating client-side keeps the store schema
-        small.
-        """
-        connection = self._open()
-        try:
-            row = connection.execute(
-                "SELECT COALESCE(SUM(total_visits), 0) AS total "
-                "FROM visit_aggregates"
-            ).fetchone()
-        finally:
-            self._release(connection)
-        return int(row["total"] or 0)
-
     def max_total_visits(self) -> int:
         """Return the highest ``total_visits`` counter across all memories.
 

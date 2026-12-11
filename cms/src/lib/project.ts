@@ -47,7 +47,7 @@ export function scopeIdWithoutProject(scopeId: string): string {
 }
 
 /** One project label for a row or header. `title` is the full hash, shown as a tooltip only. */
-export type ProjectChip = {
+type ProjectChip = {
   label: string
   title: string
   /** True when the label is not a readable name (unknown project, or a hash from the scope id). */

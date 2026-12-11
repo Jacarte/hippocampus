@@ -1,5 +1,5 @@
 /** One run of a word-level diff: `same` text is in both sides, `added` only in the new text, `removed` only in the old. */
-export type DiffSegment = {
+type DiffSegment = {
   kind: 'same' | 'added' | 'removed'
   text: string
 }

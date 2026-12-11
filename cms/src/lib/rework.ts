@@ -12,7 +12,7 @@ import type {
 } from './api/types.ts'
 
 /** Actions that remove or merge memories; they get a warning line on the card and in the bulk confirm. */
-export const HIGH_IMPACT_ACTIONS: readonly ReworkAction[] = ['DROP', 'MERGE']
+const HIGH_IMPACT_ACTIONS: readonly ReworkAction[] = ['DROP', 'MERGE']
 
 /** Sort values the server accepts for `GET /admin/rework/proposals?sort=` (`server/routes_rework.py`), in the order the control lists them. */
 export const REWORK_PROPOSAL_SORTS: readonly ReworkProposalSort[] = ['confidence_desc', 'confidence_asc', 'action']
