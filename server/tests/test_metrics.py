@@ -25,6 +25,9 @@ from services.query_service import QueryService
 # Shared config
 # ---------------------------------------------------------------------------
 
+_ADMIN_HEADERS = {"X-Admin-Token": "test-admin-token"}
+
+
 _MINIMAL_CONFIG: dict[str, Any] = {
     "version": "v1.1",
     "vector_store": {"provider": "pgvector", "config": {}},
@@ -97,7 +100,7 @@ def _build_client(monkeypatch: MonkeyPatch) -> TestClient:
 
 def _configure(client: TestClient) -> None:
     """POST /configure with the minimal config."""
-    resp = client.post("/configure", json=_MINIMAL_CONFIG)
+    resp = client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS)
     assert resp.status_code == 200, f"configure failed: {resp.text}"
 
 
@@ -338,7 +341,7 @@ def test_memory_operation_error_metrics_on_missing_identifier(
     _configure(client)
 
     # DELETE /memories without user_id/agent_id/run_id → ValueError in service
-    resp = client.delete("/memories")
+    resp = client.delete("/memories", headers=_ADMIN_HEADERS)
     assert resp.status_code == 400, (
         f"Expected 400 for missing identifiers, got {resp.status_code}"
     )

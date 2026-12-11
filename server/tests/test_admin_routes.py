@@ -146,7 +146,7 @@ def test_admin_create_memory_stamps_impersonated_by(monkeypatch: MonkeyPatch) ->
     app = server.create_app(memory_factory=_FakeMemory, startup_enabled=False)
 
     with TestClient(app) as client:
-        client.post("/configure", json=_MINIMAL_CONFIG)
+        client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS)
 
         response = client.post(
             "/admin/memories",
@@ -179,7 +179,7 @@ def test_admin_list_memories_returns_paginated_results(
     app = server.create_app(memory_factory=_FakeMemory, startup_enabled=False)
 
     with TestClient(app) as client:
-        client.post("/configure", json=_MINIMAL_CONFIG)
+        client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS)
         client.post(
             "/admin/memories",
             json={
@@ -226,7 +226,7 @@ def test_admin_get_memory_returns_detail_with_audit(
     app = server.create_app(memory_factory=_FakeMemory, startup_enabled=False)
 
     with TestClient(app) as client:
-        client.post("/configure", json=_MINIMAL_CONFIG)
+        client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS)
         create_resp = client.post(
             "/admin/memories",
             json={
@@ -264,7 +264,7 @@ def test_admin_update_memory_returns_updated_detail(
     app = server.create_app(memory_factory=_FakeMemory, startup_enabled=False)
 
     with TestClient(app) as client:
-        client.post("/configure", json=_MINIMAL_CONFIG)
+        client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS)
         create_resp = client.post(
             "/admin/memories",
             json={
@@ -303,7 +303,7 @@ def test_admin_delete_memory_returns_confirmation(
     app = server.create_app(memory_factory=_FakeMemory, startup_enabled=False)
 
     with TestClient(app) as client:
-        client.post("/configure", json=_MINIMAL_CONFIG)
+        client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS)
         create_resp = client.post(
             "/admin/memories",
             json={
@@ -349,7 +349,7 @@ def test_admin_delete_empty_memories_returns_deleted_count(
     )
 
     with TestClient(app) as client:
-        client.post("/configure", json=_MINIMAL_CONFIG)
+        client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS)
         client.post(
             "/admin/memories",
             json={
@@ -394,7 +394,7 @@ def test_admin_copy_memory_returns_provenance(monkeypatch: MonkeyPatch) -> None:
     app = server.create_app(memory_factory=_FakeMemory, startup_enabled=False)
 
     with TestClient(app) as client:
-        client.post("/configure", json=_MINIMAL_CONFIG)
+        client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS)
         create_resp = client.post(
             "/admin/memories",
             json={
@@ -439,7 +439,7 @@ def test_admin_copy_memory_preserves_source(monkeypatch: MonkeyPatch) -> None:
     app = server.create_app(memory_factory=_FakeMemory, startup_enabled=False)
 
     with TestClient(app) as client:
-        client.post("/configure", json=_MINIMAL_CONFIG)
+        client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS)
         create_resp = client.post(
             "/admin/memories",
             json={
@@ -510,7 +510,7 @@ def test_admin_copy_memory_rejects_unknown_source(monkeypatch: MonkeyPatch) -> N
     app = server.create_app(memory_factory=_FakeMemory, startup_enabled=False)
 
     with TestClient(app) as client:
-        client.post("/configure", json=_MINIMAL_CONFIG)
+        client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS)
         response = client.post(
             "/admin/memories/does-not-exist/copy",
             json={"target_scope": "user", "target_scope_id": "target-user"},
@@ -532,7 +532,7 @@ def test_admin_copy_memory_rejects_missing_target_scope_id(
     app = server.create_app(memory_factory=_FakeMemory, startup_enabled=False)
 
     with TestClient(app) as client:
-        client.post("/configure", json=_MINIMAL_CONFIG)
+        client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS)
         create_resp = client.post(
             "/admin/memories",
             json={
@@ -564,7 +564,7 @@ def test_admin_copy_memory_rejects_invalid_target_scope(
     app = server.create_app(memory_factory=_FakeMemory, startup_enabled=False)
 
     with TestClient(app) as client:
-        client.post("/configure", json=_MINIMAL_CONFIG)
+        client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS)
         create_resp = client.post(
             "/admin/memories",
             json={
@@ -594,7 +594,7 @@ def test_admin_record_visit_returns_counts(monkeypatch: MonkeyPatch) -> None:
     app = server.create_app(memory_factory=_FakeMemory, startup_enabled=False)
 
     with TestClient(app) as client:
-        client.post("/configure", json=_MINIMAL_CONFIG)
+        client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS)
         create_resp = client.post(
             "/admin/memories",
             json={
@@ -636,7 +636,7 @@ def test_admin_repeated_visits_increment_counter_predictably(
     app = server.create_app(memory_factory=_FakeMemory, startup_enabled=False)
 
     with TestClient(app) as client:
-        client.post("/configure", json=_MINIMAL_CONFIG)
+        client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS)
         create_resp = client.post(
             "/admin/memories",
             json={
@@ -693,7 +693,7 @@ def test_admin_get_memory_never_visited_fresh_payload(
     app = server.create_app(memory_factory=_FakeMemory, startup_enabled=False)
 
     with TestClient(app) as client:
-        client.post("/configure", json=_MINIMAL_CONFIG)
+        client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS)
         create_resp = client.post(
             "/admin/memories",
             json={
@@ -741,7 +741,7 @@ def test_admin_list_item_never_visited_zeroed_blocks(
     app = server.create_app(memory_factory=_FakeMemory, startup_enabled=False)
 
     with TestClient(app) as client:
-        client.post("/configure", json=_MINIMAL_CONFIG)
+        client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS)
         client.post(
             "/admin/memories",
             json={
@@ -861,7 +861,7 @@ def test_admin_list_memories_allows_missing_scope(
     app = server.create_app(memory_factory=_FakeMemory, startup_enabled=False)
 
     with TestClient(app) as client:
-        client.post("/configure", json=_MINIMAL_CONFIG)
+        client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS)
         resp = client.get(
             "/admin/memories", params={"page": 1, "page_size": 20}
         )
@@ -910,7 +910,7 @@ def test_admin_create_memory_rejects_invalid_scope(
     app = server.create_app(memory_factory=_FakeMemory, startup_enabled=False)
 
     with TestClient(app) as client:
-        client.post("/configure", json=_MINIMAL_CONFIG)
+        client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS)
         response = client.post(
             "/admin/memories",
             json={
@@ -935,7 +935,7 @@ def test_admin_create_memory_rejects_invalid_message_role(
     app = server.create_app(memory_factory=_FakeMemory, startup_enabled=False)
 
     with TestClient(app) as client:
-        client.post("/configure", json=_MINIMAL_CONFIG)
+        client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS)
         response = client.post(
             "/admin/memories",
             json={
@@ -958,7 +958,7 @@ def test_admin_get_unknown_memory_returns_400(monkeypatch: MonkeyPatch) -> None:
     app = server.create_app(memory_factory=_FakeMemory, startup_enabled=False)
 
     with TestClient(app) as client:
-        client.post("/configure", json=_MINIMAL_CONFIG)
+        client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS)
         response = client.get("/admin/memories/non-existent")
     assert response.status_code == 400
 
@@ -1031,7 +1031,7 @@ def test_admin_memories_list_fallback_returns_card_ready_items(
     )
 
     with TestClient(app) as client:
-        client.post("/configure", json=_MINIMAL_CONFIG)
+        client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS)
 
         response = client.get(
             "/admin/memories",
@@ -1101,7 +1101,7 @@ def test_admin_memories_list_fallback_pinned_filter_and_badge(
     )
 
     with TestClient(app) as client:
-        client.post("/configure", json=_MINIMAL_CONFIG)
+        client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS)
         pending = client.get(
             "/admin/memories",
             params={"page": 1, "page_size": 20, "pinned": "pending"},
@@ -1136,7 +1136,7 @@ def _pin_client(monkeypatch: MonkeyPatch) -> Any:
     app = server.create_app(memory_factory=_FakeMemory, startup_enabled=False)
     client = TestClient(app)
     client.__enter__()
-    client.post("/configure", json=_MINIMAL_CONFIG)
+    client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS)
     return client
 
 
@@ -1378,7 +1378,7 @@ def _corpus_client(
     app = server.create_app(memory_factory=_factory, startup_enabled=False)
     client = TestClient(app)
     client.__enter__()
-    client.post("/configure", json=_MINIMAL_CONFIG)
+    client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS)
     return client
 
 
@@ -1864,7 +1864,7 @@ def test_admin_list_pinned_first_orders_postgres_fallback_rows(
         return_value=fallback_rows
     )
     with TestClient(app) as client:
-        client.post("/configure", json=_MINIMAL_CONFIG)
+        client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS)
         body = client.get(
             "/admin/memories",
             params={"pinned_first": "true", "page": 1, "page_size": 20},

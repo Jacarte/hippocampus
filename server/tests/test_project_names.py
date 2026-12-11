@@ -31,6 +31,9 @@ from services.project_names import (
     project_id_hash,
 )
 
+_ADMIN_HEADERS = {"X-Admin-Token": "test-admin-token"}
+
+
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _DECAY_DASHBOARD = (
     _REPO_ROOT / "monitoring" / "grafana" / "provisioning" / "dashboards" / "mem0-decay.json"
@@ -480,7 +483,7 @@ def project_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     )
     app.state.admin_service = _service()
     with TestClient(app) as client:
-        client.post("/configure", json=_MINIMAL_CONFIG)
+        client.post("/configure", json=_MINIMAL_CONFIG, headers=_ADMIN_HEADERS)
         yield client
 
 

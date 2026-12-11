@@ -192,7 +192,11 @@ def create_app(
     def health() -> dict[str, str]:
         return {"status": "healthy", "service": "mem0-api"}
 
-    @app.post("/configure", summary="Configure Mem0")
+    @app.post(
+        "/configure",
+        summary="Configure Mem0",
+        dependencies=[Depends(require_pin_admin_token)],
+    )
     def set_config(config: dict[str, Any], request: Request) -> dict[str, str]:
         return _execute_service_call(
             "set_config",
@@ -287,7 +291,11 @@ def create_app(
             lambda: request.app.state.memory_service.delete(memory_instance, memory_id),
         )
 
-    @app.delete("/memories", summary="Delete all memories")
+    @app.delete(
+        "/memories",
+        summary="Delete all memories",
+        dependencies=[Depends(require_pin_admin_token)],
+    )
     def delete_all_memories(
         request: Request,
         user_id: str | None = None,
@@ -305,7 +313,11 @@ def create_app(
             ),
         )
 
-    @app.post("/reset", summary="Reset all memories")
+    @app.post(
+        "/reset",
+        summary="Reset all memories",
+        dependencies=[Depends(require_pin_admin_token)],
+    )
     def reset_memory(request: Request) -> dict[str, str]:
         memory_instance = get_memory_instance(request)
         return _execute_service_call(
@@ -955,11 +967,12 @@ def create_app(
 def require_pin_admin_token(
     x_admin_token: Annotated[str | None, Header()] = None,
 ) -> None:
-    """Gate pin approval behind the ``MEM0_ADMIN_TOKEN`` shared secret.
+    """Gate pin approval and the legacy wipe routes behind ``MEM0_ADMIN_TOKEN``.
 
     The token is read per request and compared in constant time. It is never
     logged or emitted in events. Fails closed: an unset or blank
-    ``MEM0_ADMIN_TOKEN`` rejects every pin request with 503.
+    ``MEM0_ADMIN_TOKEN`` rejects every gated request with 503 (the detail text
+    still names pin approval).
     """
     expected = os.environ.get("MEM0_ADMIN_TOKEN", "").strip()
     if not expected:

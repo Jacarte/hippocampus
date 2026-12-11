@@ -133,6 +133,10 @@ POST   /admin/memories/{memory_id}/copy
 POST   /admin/memories/{memory_id}/visits
 ```
 
+The legacy `POST /configure`, `DELETE /memories` and `POST /reset` routes require
+the `X-Admin-Token` header equal to `MEM0_ADMIN_TOKEN` (same rule as pin approval:
+missing or wrong token -> 401; unset or empty `MEM0_ADMIN_TOKEN` -> 503).
+
 ### Configuration
 
 Configuration is driven by environment variables. When the Python server runs

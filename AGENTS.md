@@ -72,7 +72,7 @@ Memories written before this change have no entity rows (no backfill yet).
 - Memory text in dashboards comes from Postgres via the read-only `grafana_ro` role
   (datasource uid `mem0-pg`, table `mem0_memories`, SELECT on `id` and `payload` only;
   the rework and merge tables get non-text columns only), created by the `grafana-pg-init` compose service
-  (it waits for the tables that `mem0-server` creates at startup). After `POST /reset`, re-run
+  (it waits for the tables that `mem0-server` creates at startup). After `POST /reset` (needs `X-Admin-Token`), re-run
   `docker compose up grafana-pg-init`.
 - Postgres `payload` holds `data`, `created_at`, `user_id`, and (on ~4% of rows) `type`,
   `decay_half_life_days`, `tier`, `access_count`, `last_used_at`, `anchor_*`.
@@ -143,13 +143,14 @@ Existing: `mem0-overview`, `mem0-memory-operations`, `mem0-retrieval-pipeline`,
     `POST /admin/merges/{id}/undo`;
   - project delete: `POST /admin/projects/{hash}/delete`;
   - rework: `POST /admin/rework/runs`, `POST /admin/rework/runs/{id}/cancel`, `POST /admin/rework/runs/{id}/bulk`,
-    `POST /admin/rework/runs/{id}/bulk/cancel`, `POST /admin/rework/proposals/{id}/apply|reject|reopen|delete|undo`.
+    `POST /admin/rework/runs/{id}/bulk/cancel`, `POST /admin/rework/proposals/{id}/apply|reject|reopen|delete|undo`;
+  - legacy wipe-capable routes: `POST /configure`, `DELETE /memories` (all, by identifier) and `POST /reset`.
 
   **Known limit, not fixed:** these stay unauthenticated, so any local client can use them: `POST /admin/memories/{id}/keep`,
   `POST /admin/memories`, `PUT /admin/memories/{id}`, `DELETE /admin/memories/{id}`, `DELETE /admin/memories/empty`,
   `POST /admin/memories/{id}/copy`, `PUT` and `DELETE /admin/projects/{hash}` (alias), `POST /admin/memories/{id}/visits`,
   `POST /admin/memories/{id}/triage` (LLM cost), the previews (`.../merge/preview`, `.../delete/preview`), every `GET`,
-  and the legacy `/memories`, `/reset` and `/configure` routes (`DELETE /memories` and `POST /reset` can wipe the store).
+  and `GET`/`POST`/`PUT`/`DELETE /memories/{memory_id}` (per-id routes).
   Only the gated routes above change data across projects or need a second look.
 - Admin text edits (`PUT /admin/memories/{id}`) keep an approved pin only when the text is unchanged; a text change writes `pending`.
 - Rejecting an overview keeps the row (`capture_kind: overview`, `pinned` cleared), so the bootstrap notice will not fire again for that project.

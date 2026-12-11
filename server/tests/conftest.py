@@ -32,6 +32,14 @@ def _no_real_project_alias_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(project_names, "_execute_postgres", _refuse_postgres)
 
 
+@pytest.fixture(autouse=True)
+def _admin_token_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Set ``MEM0_ADMIN_TOKEN`` so the token-gated legacy routes (``/configure``,
+    ``/reset``, ``DELETE /memories``) answer; tests that need it unset delete it.
+    """
+    monkeypatch.setenv("MEM0_ADMIN_TOKEN", "test-admin-token")
+
+
 @pytest.fixture
 def rework_table_names(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[str, str]]:
     """Unique rework runs and proposals tables for one test, dropped afterwards.

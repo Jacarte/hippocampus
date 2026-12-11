@@ -12,6 +12,9 @@ from server import create_app
 from services.mem0_compat import MemoryWriteError
 
 
+_ADMIN_HEADERS = {"X-Admin-Token": "test-admin-token"}
+
+
 CONFIG = {
     "vector_store": {"provider": "qdrant", "config": {"collection_name": "test"}},
     "llm": {"provider": "ollama", "config": {}},
@@ -39,7 +42,7 @@ def client_and_app(monkeypatch, tmp_path):
     monkeypatch.setenv("MEM0_WRITE_DB_PATH", str(tmp_path / "writes.db"))
     app = create_app(memory_factory=FakeMemory, startup_enabled=False)
     with TestClient(app) as client:
-        assert client.post("/configure", json=CONFIG).status_code == 200
+        assert client.post("/configure", json=CONFIG, headers=_ADMIN_HEADERS).status_code == 200
         yield client, app
 
 
@@ -84,7 +87,7 @@ def test_completed_capture_replays_after_app_restart(client_and_app):
     assert len(app.state.memory.calls) == 1
     restarted = create_app(memory_factory=FakeMemory, startup_enabled=False)
     with TestClient(restarted) as second_client:
-        second_client.post("/configure", json=CONFIG)
+        second_client.post("/configure", json=CONFIG, headers=_ADMIN_HEADERS)
         replay = second_client.post("/memories", json=capture())
     assert replay.status_code == 200
     assert replay.json() == first
@@ -161,7 +164,7 @@ def test_capture_ids_are_isolated_by_scope_and_backend(client_and_app):
     changed = {**CONFIG, "vector_store": {
         "provider": "qdrant", "config": {"collection_name": "other-project"},
     }}
-    client.post("/configure", json=changed)
+    client.post("/configure", json=changed, headers=_ADMIN_HEADERS)
     assert client.post("/memories", json=capture()).status_code == 200
     assert len(app.state.memory.calls) == 1
 
@@ -175,7 +178,7 @@ def test_backend_tuning_and_credentials_do_not_change_receipt_identity(client_an
             "embedding_model_dims": 768, "api_key": "rotated-test-key",
         },
     }}
-    client.post("/configure", json=changed)
+    client.post("/configure", json=changed, headers=_ADMIN_HEADERS)
     assert client.post("/memories", json=capture()).json() == first
     assert app.state.memory.calls == []
 
