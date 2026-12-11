@@ -2267,3 +2267,43 @@ button {
   background: var(--color-panel);
   box-shadow: 0 4px 16px rgb(0 0 0 / 12%);
 }
+
+/* Possible contradictions: each pair shows both memories side by side. */
+.contradiction-pairs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+
+.contradiction-pair-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.contradiction-sides {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.contradiction-side-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.contradiction-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.info-mark {
+  cursor: help;
+  font-weight: 600;
+}

@@ -12,6 +12,7 @@ const navigation = [
   { to: '/library', label: 'Library' },
   { to: '/pins', label: 'Pins' },
   { to: '/projects', label: 'Projects' },
+  { to: '/contradictions', label: 'Contradictions' },
   { to: '/rework', label: 'Rework' },
   { to: '/add', label: 'Add' },
 ]

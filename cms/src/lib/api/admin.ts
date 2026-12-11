@@ -3,6 +3,7 @@ import { apiClient } from './client.ts'
 import { dayBoundaryIso } from '../created-range.ts'
 import type {
   AdminHealthResponse,
+  ContradictionPage,
   AdminMemoryDetail,
   EntityCoverage,
   MemoryEntities,
@@ -186,6 +187,10 @@ export const adminApi = {
   },
   deleteEmptyMemories(): Promise<{ deleted_count: number; message: string }> {
     return apiClient.delete('/admin/memories/empty')
+  },
+  /** Possible contradictions in one project. Read-only and open: it needs no token and calls no model. */
+  listContradictions(project: string): Promise<ContradictionPage> {
+    return apiClient.get(`/admin/contradictions${buildQueryString({ project })}`)
   },
   startReworkRun(payload: ReworkRunRequest): Promise<ReworkRunStarted> {
     return apiClient.post('/admin/rework/runs', payload, adminTokenHeaders())

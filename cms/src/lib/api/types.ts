@@ -408,6 +408,33 @@ export type ProjectDeleteResponse = {
   deleted: number
 }
 
+/** One side of a possible-contradiction pair. `created_at` is ISO; `pinned` is `true` for an approved pin. */
+export type ContradictionMemory = {
+  memory_id: string
+  content: string
+  created_at: string | null
+  pinned: PinState | null
+}
+
+/** Two similar memories whose texts differ. `heuristic` flags a numbers or negation difference; `pinned` is set when either side is an approved pin. */
+export type ContradictionPair = {
+  similarity: number
+  heuristic: 'numeric_or_negation_diff' | null
+  pinned: boolean
+  left: ContradictionMemory
+  right: ContradictionMemory
+}
+
+export type ContradictionPage = {
+  project: { hash: string; name: string }
+  min_similarity: number
+  scanned: number
+  truncated: boolean
+  pair_total: number
+  flagged_total: number
+  items: ContradictionPair[]
+}
+
 /** Rework scope: one project hash, or an explicit list of memory ids. */
 export type ReworkRunRequest = { project_hash: string } | { memory_ids: string[] }
 
