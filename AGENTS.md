@@ -251,9 +251,20 @@ LLM call. Code: `server/services/triage_service.py`, `server/routes_triage.py`.
   - `pinned_first=true`: order approved pins, then pending pins, then the rest, before paging (`sort` applies within each rank);
   - `visited=visited|never`: at least one recorded visit, or none;
   - `sort=created_desc|created_asc|recency_asc` (undated last for `created_*`; `recency_asc` is most stale first).
+  - `run_id=<id>`: exact match on the top-level `run_id` (the pi session id; blank means no filter). Memories without a `run_id` are excluded.
+    Items and the detail response carry `run_id` (`null` when absent). `GET /admin/scopes` already lists the distinct `runs`.
 - Visits: `POST /admin/memories/{id}/visits` with `reason` `detail_open`, `edit_save` or `copy_source` (no token). It updates
   only the visit store (`total_visits`, `last_visited_at`), never the memory metadata.
 
+
+## Entities (read-only)
+
+mem0 2.0.7 entity linking writes `<collection>_entities` (default `mem0_memories_entities`): one row per entity, `payload.data`
+(entity text), `payload.entity_type`, `payload.linked_memory_ids`. Memories written before linking have no rows; there is no backfill.
+- `GET /admin/memories/{id}/entities` (no token): entities of one memory, merged by name and type, with up to 10 `shared_memory_ids`
+  and `shared_memory_total`. A missing entity table returns `[]`.
+- `GET /admin/entities/coverage` (no token): `{memories_total, memories_with_entities}`. The CMS shows it in the Library header.
+- Code: `server/services/entity_service.py`, `server/routes_entities.py`.
 
 ## Gotchas
 

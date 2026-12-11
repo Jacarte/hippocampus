@@ -9,6 +9,8 @@ import type { AdminMemoryDetail, CreateAdminMemoryResponse } from '../lib/api/ty
 vi.mock('./who-am-i.tsx', () => ({ WhoAmI: () => null }))
 vi.mock('../lib/api/admin.ts', () => ({
   adminApi: {
+    getEntityCoverage: vi.fn(() => Promise.resolve({ memories_total: 0, memories_with_entities: 0 })),
+    getMemoryEntities: vi.fn(() => Promise.resolve({ memory_id: '', entities: [] })),
     getHealth: vi.fn(() => Promise.resolve({})),
     listProjects: vi.fn(() => Promise.resolve([])),
     createMemory: vi.fn(),

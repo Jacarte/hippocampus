@@ -71,6 +71,8 @@ export type AdminMemoryFilters = PaginationInput & {
   pinned?: PinnedFilter
   /** Only memories opened, edited or copied in the CMS (`visited`), or never (`never`). */
   visited?: VisitedFilter
+  /** Only memories written in this pi session (`run_id`, the session id). */
+  runId?: string
   /** Only memories with no `metadata.type`. */
   typeMissing?: boolean
   /** Only memories whose recency score is below the server's stale threshold. */
@@ -156,6 +158,8 @@ export type AdminMemorySummary = {
   freshness?: FreshnessSummary
   /** Optional: servers before the project names change omit this field. */
   project?: ProjectRef
+  /** The pi session the memory was written in; null or absent when unknown. */
+  run_id?: string | null
 }
 
 export type AdminMemoryDetail = AdminMemorySummary & {
@@ -534,4 +538,24 @@ export type ReworkApplyResponse = {
 export type ReworkProposalDeleteResponse = {
   status: 'deleted'
   deleted: number
+}
+
+/** One entity linked to a memory by mem0's entity extraction; other memories sharing it are capped by the server. */
+export type EntityLink = {
+  name: string
+  type: string | null
+  shared_memory_ids: string[]
+  shared_memory_total: number
+}
+
+/** `GET /admin/memories/{id}/entities`. */
+export type MemoryEntities = {
+  memory_id: string
+  entities: EntityLink[]
+}
+
+/** `GET /admin/entities/coverage`: memories with at least one entity row, out of all memories. */
+export type EntityCoverage = {
+  memories_total: number
+  memories_with_entities: number
 }

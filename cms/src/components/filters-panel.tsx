@@ -32,6 +32,9 @@ type FiltersPanelProps = {
   onProjectChange: (project: string) => void
   onPinnedChange: (pinned: PinnedFilter | undefined) => void
   onVisitedChange?: (visited: VisitedFilter | undefined) => void
+  /** Pi session id to filter by; empty string means all sessions. */
+  onRunChange?: (run: string) => void
+  run?: string
   type?: string
   /** Selected project hash; empty string means all projects. */
   project?: string
@@ -64,6 +67,8 @@ export function FiltersPanel({
   project: propProject,
   pinned,
   visited,
+  onRunChange,
+  run = '',
   createdFrom = '',
   createdTo = '',
   onCreatedChange,
@@ -139,6 +144,7 @@ export function FiltersPanel({
     onTypeChange('')
     onPinnedChange(undefined)
     onVisitedChange?.(undefined)
+    onRunChange?.('')
     onScopeChange('user', '')
     onProjectChange('')
     onCreatedChange?.(NO_CREATED_WINDOW)
@@ -185,6 +191,17 @@ export function FiltersPanel({
             </option>
           ))}
         </select>
+      </label>
+      <label className="filter-field filter-field--session" title="Session = the pi session id a memory was written in">
+        <span className="field-label">Session</span>
+        <input
+          className="control-input"
+          type="text"
+          value={run}
+          placeholder="Any session"
+          aria-label="Session id"
+          onChange={(e) => onRunChange?.(e.target.value.trim())}
+        />
       </label>
       <ProjectFilter value={propProject ?? ''} onChange={onProjectChange} />
       <DateRangeFilter from={createdFrom} to={createdTo} onChange={(window) => onCreatedChange?.(window)} />
