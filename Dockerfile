@@ -13,6 +13,11 @@ COPY server/requirements.txt .
 
 RUN pip install --user --no-cache-dir -r requirements.txt
 
+# spaCy model for mem0 entity linking (and lemmatized BM25). Pure-Python wheel, so the same file
+# serves linux/amd64 and linux/arm64. Pinned to the spacy 3.8 line that this model targets.
+RUN pip install --user --no-cache-dir --no-deps \
+  https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
+
 
 
 FROM python:3.11-slim
