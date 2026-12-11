@@ -74,6 +74,14 @@ Do not use it to reset Codex authentication.
 
 ## Changelog
 
+- Added spaCy and the `en_core_web_sm` model to the server image, so Mem0 entity
+  linking works (entity rows and search boost). Memories written before this have
+  no entity rows; there is no backfill yet. The image grows by about 180 MB.
+- Gated `POST /reset`, `POST /configure` and bulk `DELETE /memories` behind
+  `X-Admin-Token` (401 wrong or missing, 503 when `MEM0_ADMIN_TOKEN` is unset).
+  Scripts that called them without the token now get 401.
+- Removed unreferenced code (`fake_server2.py`, an unused visit-count method, an
+  unused CMS API wrapper and server model) and unexported unused CMS symbols.
 - Added opt-in Codex models for LLM inference through direct browser OAuth,
   independent of Pi or Codex CLI, with durable credentials and automatic refresh.
   Existing OpenAI/LiteLLM providers and Ollama embeddings are unchanged.
