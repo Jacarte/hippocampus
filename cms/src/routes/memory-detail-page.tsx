@@ -10,6 +10,7 @@ import { VisitStatusTag } from '../components/visit-status-tag.tsx'
 import { Panel } from '../components/panel.tsx'
 import { adminApi } from '../lib/api/admin.ts'
 import { useAdminToken } from '../lib/admin-token.ts'
+import { useMemorySaveToast } from '../lib/memory-save-toast.ts'
 import { computeDecayDisplay } from '../lib/decay.ts'
 import { formatDate, scopeLabel } from '../lib/format.ts'
 import { anchorOf, memoryTypeOf, metadataWithType, withoutPinned } from '../lib/memory-metadata.ts'
@@ -61,6 +62,7 @@ export function MemoryDetailPage() {
 
 function MemoryDetailView({ memoryId }: { memoryId: string }) {
   const navigate = useNavigate()
+  const showSaveToast = useMemorySaveToast()
   const [memory, setMemory] = useState<AdminMemoryDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -69,7 +71,6 @@ function MemoryDetailView({ memoryId }: { memoryId: string }) {
   const [editMetadata, setEditMetadata] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
-  const [saveSuccess, setSaveSuccess] = useState(false)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
@@ -125,7 +126,6 @@ function MemoryDetailView({ memoryId }: { memoryId: string }) {
     setEditMetadata(initial)
     setEditing(true)
     setSaveError(null)
-    setSaveSuccess(false)
   }
 
   const cancelEditing = () => {
@@ -141,7 +141,6 @@ function MemoryDetailView({ memoryId }: { memoryId: string }) {
     if (!memory) return
     setSaving(true)
     setSaveError(null)
-    setSaveSuccess(false)
 
     try {
       // `pinned` is left out of the payload; the server restores the stored pin on update.
@@ -166,8 +165,7 @@ function MemoryDetailView({ memoryId }: { memoryId: string }) {
       setEditing(false)
       setEditContent('')
       setEditMetadata({})
-      setSaveSuccess(true)
-      setTimeout(() => setSaveSuccess(false), 3000)
+      showSaveToast(updated.memory_id)
 
       adminApi.recordVisit(memoryId, { reason: 'edit_save' }).catch(() => {
         // silent — visit recording is best-effort
@@ -406,7 +404,6 @@ function MemoryDetailView({ memoryId }: { memoryId: string }) {
                     <button type="button" className="button-ghost" onClick={startEditing}>
                       Edit
                     </button>
-                    {saveSuccess && <span className="status-text">Saved successfully</span>}
                   </div>
                   <button type="button" className="button-text is-danger" disabled={deleting} onClick={() => setConfirmingDelete(true)}>
                     Delete memory

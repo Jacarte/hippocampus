@@ -3,6 +3,7 @@ import { adminApi } from '../lib/api/admin.ts'
 import type { ScopeKind } from '../lib/api/types.ts'
 import { Panel } from './panel.tsx'
 import { scopeLabel } from '../lib/format.ts'
+import { useMemorySaveToast } from '../lib/memory-save-toast.ts'
 
 type AddMemoryPanelProps = {
   scope: ScopeKind
@@ -13,9 +14,10 @@ type AddMemoryPanelProps = {
 }
 
 export function AddMemoryPanel({ scope, scopeId, projectId, onAddSuccess }: AddMemoryPanelProps) {
+  const showSaveToast = useMemorySaveToast()
   const [content, setContent] = useState('')
   const [memoryType, setMemoryType] = useState('stable-fact')
-  const [status, setStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle')
+  const [status, setStatus] = useState<'idle' | 'loading' | 'error'>('idle')
 
   const canAdd = scopeId.length > 0 && content.trim().length > 0 && status !== 'loading'
 
@@ -25,7 +27,7 @@ export function AddMemoryPanel({ scope, scopeId, projectId, onAddSuccess }: AddM
     setStatus('loading')
 
     try {
-      await adminApi.createMemory({
+      const created = await adminApi.createMemory({
         scope,
         scope_id: scopeId,
         messages: [{ role: 'user', content: content.trim() }],
@@ -33,7 +35,8 @@ export function AddMemoryPanel({ scope, scopeId, projectId, onAddSuccess }: AddM
       })
 
       setContent('')
-      setStatus('success')
+      setStatus('idle')
+      showSaveToast(created.memory_id)
       onAddSuccess?.()
     } catch {
       setStatus('error')
@@ -53,7 +56,7 @@ export function AddMemoryPanel({ scope, scopeId, projectId, onAddSuccess }: AddM
             value={content}
             onChange={(e) => {
               setContent(e.target.value)
-              if (status === 'success' || status === 'error') setStatus('idle')
+              if (status === 'error') setStatus('idle')
             }}
             placeholder="e.g. Prefers concise answers; uses TanStack Router."
           />
@@ -76,7 +79,6 @@ export function AddMemoryPanel({ scope, scopeId, projectId, onAddSuccess }: AddM
         <button type="button" className="button" disabled={!canAdd} onClick={handleAdd}>
           {status === 'loading' ? 'Adding…' : 'Add memory'}
         </button>
-        {status === 'success' && <span className="status-text">Memory created successfully.</span>}
         {status === 'error' && (
           <span className="form-error" role="alert">
             Failed to create memory.

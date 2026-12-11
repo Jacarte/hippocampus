@@ -4,6 +4,7 @@ import '@testing-library/jest-dom/vitest'
 import { MemoryRouter } from 'react-router-dom'
 
 import { AddPage } from './add-page.tsx'
+import { MemorySaveToastProvider } from '../components/memory-save-toast.tsx'
 import { ScopeProvider } from '../lib/scope-context.tsx'
 import { useScopeContext } from '../lib/scope-state.ts'
 
@@ -12,7 +13,7 @@ vi.mock('../lib/api/admin.ts', () => ({
     listScopes: vi.fn(),
     listProjects: vi.fn(() => Promise.resolve([])),
     listMemories: vi.fn(),
-    createMemory: vi.fn(() => Promise.resolve(undefined)),
+    createMemory: vi.fn(),
   },
 }))
 
@@ -33,7 +34,7 @@ describe('AddPage scope', () => {
     render(
       <MemoryRouter>
         <ScopeProvider>
-          <AddPage />
+          <MemorySaveToastProvider><AddPage /></MemorySaveToastProvider>
           <LibraryScopeProbe />
         </ScopeProvider>
       </MemoryRouter>,
@@ -56,7 +57,7 @@ describe('AddPage prefill', () => {
     render(
       <ScopeProvider>
         <MemoryRouter initialEntries={['/add?user=default-user%3Aglobal']}>
-          <AddPage />
+          <MemorySaveToastProvider><AddPage /></MemorySaveToastProvider>
         </MemoryRouter>
       </ScopeProvider>,
     )
@@ -76,7 +77,10 @@ describe('AddPage project choice', () => {
   beforeEach(() => {
     vi.mocked(adminApi.listScopes).mockResolvedValue({ users: [], agents: [], runs: [], projects: [] })
     vi.mocked(adminApi.listProjects).mockResolvedValue(PROJECTS)
-    vi.mocked(adminApi.createMemory).mockReset()
+    vi.mocked(adminApi.createMemory).mockReset().mockResolvedValue({
+      memory_id: 'created-id', scope: 'user', scope_id: 'bob:global',
+      messages: [{ role: 'user', content: 'Shared note' }], metadata: {}, impersonated_by: 'admin',
+    })
   })
 
   function chooseProject(value: string) {
@@ -89,7 +93,7 @@ describe('AddPage project choice', () => {
     render(
       <ScopeProvider>
         <MemoryRouter>
-          <AddPage />
+          <MemorySaveToastProvider><AddPage /></MemorySaveToastProvider>
         </MemoryRouter>
       </ScopeProvider>,
     )
@@ -116,7 +120,7 @@ describe('AddPage project choice', () => {
     render(
       <ScopeProvider>
         <MemoryRouter>
-          <AddPage />
+          <MemorySaveToastProvider><AddPage /></MemorySaveToastProvider>
         </MemoryRouter>
       </ScopeProvider>,
     )
@@ -137,7 +141,7 @@ describe('AddPage project choice', () => {
     render(
       <ScopeProvider>
         <MemoryRouter>
-          <AddPage />
+          <MemorySaveToastProvider><AddPage /></MemorySaveToastProvider>
         </MemoryRouter>
       </ScopeProvider>,
     )
