@@ -8,6 +8,8 @@ import { ScopeProvider } from '../lib/scope-context.tsx'
 
 vi.mock('../lib/api/admin.ts', () => ({
   adminApi: {
+    getEntityCoverage: vi.fn(() => Promise.resolve({ memories_total: 0, memories_with_entities: 0 })),
+    getMemoryEntities: vi.fn(() => Promise.resolve({ memory_id: '', entities: [] })),
     getHealth: vi.fn(),
     getWorklistSummary: vi.fn(),
     listMemories: vi.fn(),

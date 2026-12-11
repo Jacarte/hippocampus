@@ -40,6 +40,7 @@ from services.admin_service import (
 from routes_contradictions import build_contradictions_router
 from routes_merge import create_merge_router
 from routes_rework import build_rework_router
+from routes_entities import build_entities_router
 from routes_triage import build_triage_router
 from services.project_merge_service import ensure_merge_schema
 from services.rework_service import ensure_rework_schema
@@ -532,6 +533,14 @@ def create_app(
                 "pinned_total reflect it."
             ),
         ),
+        run_id: str | None = Query(
+            default=None,
+            description=(
+                "Session filter: exact match on the top-level run_id (the pi "
+                "session id). Whitespace-only is treated as no filter. Applied "
+                "before pagination."
+            ),
+        ),
     ) -> dict[str, Any]:
         """Return a paginated list of memories, optionally filtered by scope.
 
@@ -587,6 +596,7 @@ def create_app(
                 created_window=created_window,
                 pinned_first=pinned_first,
                 visited=visited,
+                run_id=run_id,
             ),
         )
 
@@ -963,6 +973,7 @@ def create_app(
     app.include_router(build_rework_router(require_pin_admin_token))
     app.include_router(build_triage_router())
     app.include_router(build_contradictions_router())
+    app.include_router(build_entities_router())
     return app
 
 

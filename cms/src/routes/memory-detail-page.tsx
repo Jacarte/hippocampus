@@ -7,6 +7,8 @@ import { CopyActionShell } from '../components/copy-action-shell.tsx'
 import { ProjectTransferPanel } from '../components/project-transfer-panel.tsx'
 import { TriageButton } from '../components/triage-button.tsx'
 import { VisitStatusTag } from '../components/visit-status-tag.tsx'
+import { EntityChips } from '../components/entity-chips.tsx'
+import { SessionCopy } from '../components/session-tag.tsx'
 import { Panel } from '../components/panel.tsx'
 import { adminApi } from '../lib/api/admin.ts'
 import { useAdminToken } from '../lib/admin-token.ts'
@@ -550,7 +552,22 @@ function MemoryDetailView({ memoryId }: { memoryId: string }) {
                 <dt>ttl_expires_at</dt>
                 <dd>{memory.freshness?.ttl_expires_at ?? '—'}</dd>
               </div>
+              <div className="kv-row">
+                <dt>session (run_id)</dt>
+                <dd>
+                  <SessionCopy runId={memory.run_id} />
+                  {memory.run_id && (
+                    <Link className="button-text" to={`/library?run=${encodeURIComponent(memory.run_id)}`}>
+                      Filter Library by session
+                    </Link>
+                  )}
+                </dd>
+              </div>
             </dl>
+          </Panel>
+
+          <Panel title="Entities">
+            <EntityChips memoryId={memory.memory_id} />
           </Panel>
 
           <Panel title="Pin">

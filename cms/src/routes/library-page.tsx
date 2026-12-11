@@ -8,12 +8,14 @@ import type { ScopeKind, VisitedFilter } from '../lib/api/types.ts'
 import { projectHashFromParam } from '../lib/project.ts'
 import { createdWindowFromSearch, type CreatedWindow } from '../lib/created-range.ts'
 import { visitedFilterFromParam } from '../lib/visit.ts'
+import { sessionFilterFromParam } from '../lib/session.ts'
+import { EntityCoverageNote } from '../components/entity-coverage-note.tsx'
 
 /**
  * Every memory, filtered. The search text lives in the `query` URL parameter so the shell search can set it;
  * the project lives in the `project` parameter (a project hash), so the Projects page can link to a filtered Library,
  * the created window lives in the `from` and `to` parameters (local calendar days), and the visit state lives in
- * the `visited` parameter (`visited` or `never`; absent means both).
+ * the `visited` parameter (`visited` or `never`; absent means both), and the pi session lives in the `run` parameter.
  */
 export function LibraryPage() {
   const {
@@ -33,6 +35,7 @@ export function LibraryPage() {
   const query = searchParams.get('query') ?? ''
   const projectFilter = projectHashFromParam(searchParams.get('project'))
   const visitedFilter = visitedFilterFromParam(searchParams.get('visited'))
+  const runFilter = sessionFilterFromParam(searchParams.get('run'))
   const createdWindow = createdWindowFromSearch(searchParams)
   // Clear filters writes the query and the project in one event, and each write must build on the previous
   // one, not on the URL of this render. So the writes go through this ref, which follows the URL between renders.
@@ -66,6 +69,8 @@ export function LibraryPage() {
 
   const handleVisitedChange = (visited: VisitedFilter | undefined) => writeUrlParam('visited', visited ?? '')
 
+  const handleRunChange = (run: string) => writeUrlParam('run', run)
+
   const handleCreatedChange = (window: CreatedWindow) => writeUrlParams({ from: window.from, to: window.to })
 
   const handleDeleteEmpty = async () => {
@@ -86,6 +91,7 @@ export function LibraryPage() {
       <header className="page-header">
         <h1 className="page-title">Library</h1>
         <p className="page-copy">Every memory, filtered by scope, type, pin state and text.</p>
+        <EntityCoverageNote />
       </header>
       <FiltersPanel
         scope={scope}
@@ -97,6 +103,8 @@ export function LibraryPage() {
         onProjectChange={handleProjectChange}
         onPinnedChange={setPinnedFilter}
         onVisitedChange={handleVisitedChange}
+        onRunChange={handleRunChange}
+        run={runFilter}
         onCreatedChange={handleCreatedChange}
         type={typeFilter}
         project={projectFilter}
@@ -119,6 +127,8 @@ export function LibraryPage() {
         project={projectFilter}
         pinned={pinnedFilter}
         visited={visitedFilter}
+        run={runFilter}
+        onSessionFilter={handleRunChange}
         createdFrom={createdWindow.from}
         createdTo={createdWindow.to}
         refreshKey={refreshKey}

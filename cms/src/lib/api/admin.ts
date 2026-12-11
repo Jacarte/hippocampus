@@ -5,6 +5,8 @@ import type {
   AdminHealthResponse,
   ContradictionPage,
   AdminMemoryDetail,
+  EntityCoverage,
+  MemoryEntities,
   AdminMemoryFilters,
   AdminMemoryListResponse,
   AdminScopesResponse,
@@ -133,6 +135,7 @@ export const adminApi = {
       query: filters.query,
       type: filters.type,
       project: filters.project,
+      run_id: filters.runId,
       pinned: filters.pinned,
       visited: filters.visited,
       type_missing: filters.typeMissing ? 'true' : undefined,
@@ -149,6 +152,12 @@ export const adminApi = {
   },
   getMemoryDetail(memoryId: string): Promise<AdminMemoryDetail> {
     return apiClient.get(`/admin/memories/${memoryId}`)
+  },
+  getMemoryEntities(memoryId: string): Promise<MemoryEntities> {
+    return apiClient.get(`/admin/memories/${encodeURIComponent(memoryId)}/entities`)
+  },
+  getEntityCoverage(): Promise<EntityCoverage> {
+    return apiClient.get('/admin/entities/coverage')
   },
   createMemory(payload: CreateAdminMemoryRequest): Promise<CreateAdminMemoryResponse> {
     return apiClient.post('/admin/memories', payload)

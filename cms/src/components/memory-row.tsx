@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { AgeStrip } from './age-strip.tsx'
+import { SessionTag } from './session-tag.tsx'
 import { VisitStatusTag } from './visit-status-tag.tsx'
 import { computeDecayDisplay } from '../lib/decay.ts'
 import { formatDate, scopeLabel, shortMemoryId } from '../lib/format.ts'
@@ -26,6 +27,8 @@ type MemoryRowProps = {
     busy: boolean
     onDecision: (decision: PinDecision) => void
   }
+  /** Filters the list by the row's session when the memory has one; omit for a plain session label. */
+  onSessionFilter?: (runId: string) => void
   actions: ReactNode
 }
 
@@ -33,7 +36,16 @@ type MemoryRowProps = {
  * One memory in a list: selection, meta line, real text (clamped with an in-place expand), row
  * actions and the age strip. The Library and the Worklist both render rows through this component.
  */
-export function MemoryRow({ memory, selected, onSelectedChange, typeControl, badges, pin, actions }: MemoryRowProps) {
+export function MemoryRow({
+  memory,
+  selected,
+  onSelectedChange,
+  typeControl,
+  badges,
+  pin,
+  onSessionFilter,
+  actions,
+}: MemoryRowProps) {
   const [expanded, setExpanded] = useState(false)
   const [overflowing, setOverflowing] = useState(false)
   const textRef = useRef<HTMLParagraphElement>(null)
@@ -93,6 +105,7 @@ export function MemoryRow({ memory, selected, onSelectedChange, typeControl, bad
           {typeControl ?? (type && <span className="scope-tag">{type}</span>)}
           {pinState === true && <span className="scope-tag pin-tag">pinned</span>}
           {pinState === 'pending' && <span className="scope-tag pin-tag is-pending">pending</span>}
+          {memory.run_id && <SessionTag runId={memory.run_id} onFilter={onSessionFilter} />}
           {badges}
           {anchor && (
             <span className="scope-tag anchor-tag" title={`${anchor.type}: ${anchor.locator}`}>
