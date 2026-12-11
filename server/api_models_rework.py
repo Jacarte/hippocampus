@@ -160,8 +160,3 @@ class ReworkProposalDeleteRequest(BaseModel):
 class ReworkProposalDeleteResponse(BaseModel):
     status: Literal["deleted"]
     deleted: int
-
-
-class ReworkProposalStatusResponse(BaseModel):
-    status: Literal["pending", "applied", "rejected", "undone", "deleted"]
-

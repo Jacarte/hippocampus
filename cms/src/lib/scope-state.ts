@@ -1,7 +1,7 @@
 import { createContext, useContext } from 'react'
 import type { PinnedFilter, ScopeKind, ScopeSelection } from './api/types.ts'
 
-export type ScopeContextValue = {
+type ScopeContextValue = {
   /** Library list scope, set by the Library's filters. */
   scope: ScopeKind
   setScope: (s: ScopeKind) => void

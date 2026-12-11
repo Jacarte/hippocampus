@@ -5,7 +5,7 @@ import { readPinState } from './pin.ts'
 export type MemoryGroup = 'pinned' | 'pending' | 'other'
 
 /** A run of consecutive rows from one group on a page; `header` is null when the group continues from the previous page. */
-export type MemoryGroupRun = {
+type MemoryGroupRun = {
   group: MemoryGroup
   header: string | null
   items: AdminMemorySummary[]

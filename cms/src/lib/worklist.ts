@@ -2,7 +2,7 @@ import type { AdminMemoryFilters, WorklistSummary } from './api/types.ts'
 
 export type WorklistQueue = 'pending' | 'untyped' | 'stale' | 'duplicates' | 'recent'
 
-export type WorklistQueueDefinition = {
+type WorklistQueueDefinition = {
   label: string
   summaryKey: keyof WorklistSummary
   description: string

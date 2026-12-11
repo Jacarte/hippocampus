@@ -34,7 +34,7 @@ export function apiErrorDetail(payload: unknown): string | undefined {
   return undefined
 }
 
-export type ApiClient = {
+type ApiClient = {
   get<T>(path: string): Promise<T>
   post<T>(path: string, body?: unknown, headers?: Record<string, string>): Promise<T>
   put<T>(path: string, body?: unknown): Promise<T>
@@ -49,7 +49,7 @@ async function parseResponse<T>(response: Response): Promise<T> {
   return (await response.json()) as T
 }
 
-export function createApiClient(baseUrl = getApiBaseUrl()): ApiClient {
+function createApiClient(baseUrl = getApiBaseUrl()): ApiClient {
   const normalizedBaseUrl = baseUrl.replace(/\/+$/, '')
 
   async function request<T>(path: string, init: RequestInit): Promise<T> {
